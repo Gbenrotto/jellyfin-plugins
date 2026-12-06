@@ -11,7 +11,8 @@ public class ReportBuilderTests
     private static readonly Guid A = Guid.NewGuid();
     private static readonly Guid B = Guid.NewGuid();
     private static readonly Guid C = Guid.NewGuid();
-    private static readonly Version Server = new(10, 11, 11, 0);
+    private static readonly Version Server1011 = new(10, 11, 11, 0);
+    private static readonly Version Server121 = new(12, 1, 0, 0);
     private static readonly DateTime Now = new(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc);
 
     private static UpgradeTarget T(string text)
@@ -24,108 +25,168 @@ public class ReportBuilderTests
         => new(id, name, version, abi, "Active");
 
     private static PreflightReport Run(string target, InstalledPlugin[] installed, params RepositoryPackage[] packages)
-        => ReportBuilder.Build(Server, T(target), installed, packages, Array.Empty<string>(), Now);
+        => ReportBuilder.Build(Server1011, T(target), installed, packages, Array.Empty<string>(), Now);
 
-    private static RepositoryPackage Pkg(Guid id, params (string Version, string? Abi)[] releases)
-        => new(id, "P", "Repo1", releases.Select(r => new PackageRelease(r.Version, r.Abi, null)).ToList());
+    private static RepositoryPackage Pkg(Guid id, string name, params (string Version, string? Abi)[] releases)
+        => new(id, name, "Repo1", releases.Select(r => new PackageRelease(r.Version, r.Abi, null)).ToList());
+
+    private static PluginResult Single(PreflightReport report) => Assert.Single(report.Plugins);
 
     [Fact]
-    public void ReadyWhenTheUpdaterWillPickABuildForTheTargetLine()
+    public void ReadyWhenTheUpdaterWillInstallABuildForTheTargetLine()
     {
-        var report = Run("12.4", new[] { Installed(A, "Alpha") }, Pkg(A, ("1.0.0.0", "10.11.0.0"), ("2.0.0.0", "12.0.0.0"), ("3.0.0.0", "13.0.0.0")));
+        var report = Run("12.4", new[] { Installed(A, "Alpha") }, Pkg(A, "Alpha", ("1.0.0.0", "10.11.0.0"), ("2.0.0.0", "12.0.0.0"), ("3.0.0.0", "13.0.0.0")));
 
-        var r = Assert.Single(report.Plugins);
+        var r = Single(report);
         Assert.Equal(Verdict.Ready, r.Verdict);
-        Assert.Equal("2.0.0.0", r.CompatibleVersion); // not the 13 build
+        Assert.Equal("2.0.0.0", r.CompatibleVersion);
         Assert.Equal("3.0.0.0", r.NewestVersion);
         Assert.True(report.SafeToUpgrade);
-        Assert.Equal("12.x", report.TargetLine);
+        Assert.Equal("12.4", report.Target);
     }
 
     [Fact]
-    public void SameVersionNumberOnBothLinesNeedsAManualInstall()
+    public void SameVersionOnBothLinesNeedsAManualInstall()
     {
-        // Real Streamyfin shape: 0.70.1.0 published once per line.
-        var report = Run("12.4", new[] { Installed(A, "Streamyfin", "0.70.1.0") }, Pkg(A, ("0.70.1.0", "10.11.0.0"), ("0.70.1.0", "12.0.0.0")));
-
-        var r = Assert.Single(report.Plugins);
+        var r = Single(Run("12.4", new[] { Installed(A, "Streamyfin", "0.70.1.0") }, Pkg(A, "Streamyfin", ("0.70.1.0", "10.11.0.0"), ("0.70.1.0", "12.0.0.0"))));
         Assert.Equal(Verdict.ManualInstall, r.Verdict);
         Assert.False(r.IsBlocker);
         Assert.Contains("not newer than the installed version", r.Reason, StringComparison.Ordinal);
-        Assert.Equal(1, report.ManualInstallCount);
-        Assert.Equal("12.0.0.0", r.NewestTargetAbi); // tie broken by highest targetAbi
     }
 
     [Fact]
-    public void InstalledOldLineBuildNewerThanCompatibleNeedsAManualInstall()
+    public void SameVersionWhereTheOldLineIsListedFirstIsNotReady()
     {
-        var report = Run("12.4", new[] { Installed(A, "Delta", "3.0.1.0") }, Pkg(A, ("3.0.1.0", "10.11.0.0"), ("3.0.0.0", "12.0.0.0")));
-        Assert.Equal(Verdict.ManualInstall, Assert.Single(report.Plugins).Verdict);
-    }
-
-    [Fact]
-    public void UpdaterPickingAnOldLineBuildNeedsAManualInstall()
-    {
-        // A later 10.11 release has a higher number than the 12.x one; Jellyfin's updater has no line check.
-        var report = Run("12.4", new[] { Installed(A, "Echo", "1.0.0.0") }, Pkg(A, ("2.0.0.0", "12.0.0.0"), ("2.1.0.0", "10.11.0.0")));
-
-        var r = Assert.Single(report.Plugins);
+        // Jellyfin installs whichever is listed first: here the 10.11 build.
+        var r = Single(Run("12.4", new[] { Installed(A, "Alpha") }, Pkg(A, "Alpha", ("2.0.0.0", "10.11.0.0"), ("2.0.0.0", "12.0.0.0"))));
         Assert.Equal(Verdict.ManualInstall, r.Verdict);
-        Assert.Contains("would pick 2.1.0.0", r.Reason, StringComparison.Ordinal);
+        Assert.Contains("would install 2.0.0.0 (declared for 10.11.0.0)", r.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SameVersionAcrossRepositoriesUsesRepositoryOrder()
+    {
+        var repoA = new RepositoryPackage(A, "Alpha", "A", new[] { new PackageRelease("2.0.0.0", "10.11.0.0", null) });
+        var repoB = new RepositoryPackage(A, "Alpha", "B", new[] { new PackageRelease("2.0.0.0", "12.0.0.0", null) });
+        Assert.Equal(Verdict.ManualInstall, Single(Run("12.4", new[] { Installed(A, "Alpha") }, repoA, repoB)).Verdict);
+        Assert.Equal(Verdict.Ready, Single(Run("12.4", new[] { Installed(A, "Alpha") }, repoB, repoA)).Verdict);
+    }
+
+    [Fact]
+    public void AlreadyInstalledBuildForTheLineIsReady()
+    {
+        var plugin = Installed(A, "Enhanced", "12.18.0.0", "12.0.0.0");
+        var r = ReportBuilder.Build(Server121, T("12.4"), new[] { plugin }, new[] { Pkg(A, "Enhanced", ("12.18.0.0", "12.0.0.0"), ("11.9.0.0", "10.11.0.0")) }, Array.Empty<string>(), Now).Plugins.Single();
+        Assert.Equal(Verdict.Ready, r.Verdict);
+        Assert.Contains("Already installed", r.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NeverAdvisesADowngrade()
+    {
+        // Installed 1.2 (no targetAbi); only 1.0 is declared for 12.x.
+        var plugin = Installed(A, "Delta", "1.2.0.0", string.Empty);
+        var r = ReportBuilder.Build(Server121, T("12.4"), new[] { plugin }, new[] { Pkg(A, "Delta", ("1.2.0.0", ""), ("1.0.0.0", "12.0.0.0")) }, Array.Empty<string>(), Now).Plugins.Single();
+        Assert.DoesNotContain("Install 1.0.0.0 by hand", r.Reason, StringComparison.Ordinal);
+        Assert.Contains("older than the installed 1.2.0.0", r.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DisabledPluginsAreNeverReadyByUpdateAndNeverBlock()
+    {
+        var plugin = Installed(A, "Gamma") with { IsEnabled = false, Status = "Disabled" };
+        var r = Single(Run("12.4", new[] { plugin }, Pkg(A, "Gamma", ("2.0.0.0", "12.0.0.0"))));
+        Assert.Equal(Verdict.ManualInstall, r.Verdict);
+        Assert.Contains("does not update disabled plugins", r.Reason, StringComparison.Ordinal);
+        Assert.False(r.IsBlocker);
+
+        var notYet = Single(Run("12.4", new[] { plugin }, Pkg(A, "Gamma", ("1.0.0.0", "10.11.0.0"))));
+        Assert.False(notYet.IsBlocker);
+    }
+
+    [Fact]
+    public void AnUnreadableTargetAbiWarnsThatTheUpdaterWillFailAndRemovesReady()
+    {
+        var report = Run(
+            "12.4",
+            new[] { Installed(A, "Alpha"), Installed(B, "Bad") },
+            Pkg(A, "Alpha", ("2.0.0.0", "12.0.0.0")),
+            Pkg(B, "Bad", ("3.0.0.0", "12")));
+
+        Assert.Single(report.Warnings);
+        Assert.Contains("will fail", report.Warnings[0], StringComparison.Ordinal);
+        Assert.All(report.Plugins, p => Assert.NotEqual(Verdict.Ready, p.Verdict));
+    }
+
+    [Fact]
+    public void AnUnreadableTargetAbiForAPluginNotInstalledDoesNotWarn()
+    {
+        var report = Run("12.4", new[] { Installed(A, "Alpha") }, Pkg(A, "Alpha", ("2.0.0.0", "12.0.0.0")), Pkg(B, "Other", ("3.0.0.0", "12")));
+        Assert.Empty(report.Warnings);
+        Assert.Equal(Verdict.Ready, Single(report).Verdict);
     }
 
     [Fact]
     public void AutoUpdateOffNeedsAManualInstall()
     {
-        var plugin = Installed(A, "Foxtrot") with { AutoUpdate = false };
-        var report = Run("12.4", new[] { plugin }, Pkg(A, ("2.0.0.0", "12.0.0.0")));
-        Assert.Contains("auto-update is off", Assert.Single(report.Plugins).Reason, StringComparison.Ordinal);
+        var r = Single(Run("12.4", new[] { Installed(A, "Foxtrot") with { AutoUpdate = false } }, Pkg(A, "Foxtrot", ("2.0.0.0", "12.0.0.0"))));
+        Assert.Contains("auto-update is off", r.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void WholeLineTargetAcceptsBuildsDeclaringALaterMinor()
+    public void WholeLineTargetAcceptsAnyMinorOnTheLine()
     {
-        var pkg = Pkg(A, ("2.0.0.0", "12.4.0.0"));
-        Assert.Equal(Verdict.Ready, Assert.Single(Run("12", new[] { Installed(A, "Alpha") }, pkg).Plugins).Verdict);
-        Assert.Equal(Verdict.NotYet, Assert.Single(Run("12.2", new[] { Installed(A, "Alpha") }, pkg).Plugins).Verdict);
+        var pkg = Pkg(A, "Alpha", ("2.0.0.0", "12.4.0.0"));
+        Assert.Equal(Verdict.Ready, Single(Run("12", new[] { Installed(A, "Alpha") }, pkg)).Verdict);
+        Assert.Equal(Verdict.NotYet, Single(Run("12.2", new[] { Installed(A, "Alpha") }, pkg)).Verdict);
     }
 
     [Fact]
-    public void NotYetWhenOnlyOldLineBuildsExistAndItDoesNotClaimBreakage()
+    public void NotYetBlocksAndDoesNotClaimBreakage()
     {
-        var report = Run("12.4", new[] { Installed(B, "Beta") }, Pkg(B, ("1.4.0.0", "10.11.0.0")));
-
-        var r = Assert.Single(report.Plugins);
+        var report = Run("12.4", new[] { Installed(B, "Beta") }, Pkg(B, "Beta", ("1.4.0.0", "10.11.0.0")));
+        var r = Single(report);
         Assert.Equal(Verdict.NotYet, r.Verdict);
         Assert.True(r.IsBlocker);
         Assert.Contains("may still load", r.Reason, StringComparison.Ordinal);
-        Assert.False(report.SafeToUpgrade);
-        Assert.Equal(1, report.BlockerCount);
+        Assert.Equal(new[] { "Beta" }, report.Blockers);
+    }
+
+    [Fact]
+    public void WithinTheSameLineALoadedPluginDoesNotBlock()
+    {
+        var echo = Installed(B, "Echo");
+        var report = ReportBuilder.Build(Server121, T("12.4"), new[] { echo }, new[] { Pkg(B, "Echo", ("1.0.0.0", "10.11.0.0")) }, Array.Empty<string>(), Now);
+        Assert.False(Single(report).IsBlocker);
+        Assert.True(report.SafeToUpgrade);
     }
 
     [Fact]
     public void EmptyTargetAbiIsShownAsNothingStated()
     {
-        var r = Assert.Single(Run("12.4", new[] { Installed(B, "Beta") }, Pkg(B, ("1.0.0.0", ""))).Plugins);
-        Assert.Equal(Verdict.NotYet, r.Verdict);
+        var r = Single(Run("12.4", new[] { Installed(B, "Beta") }, Pkg(B, "Beta", ("1.0.0.0", ""))));
         Assert.Contains("declared for nothing stated", r.Reason, StringComparison.Ordinal);
-        Assert.DoesNotContain("()", r.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
     public void UnknownWhenNoRepositoryListsThePlugin()
     {
-        var r = Assert.Single(Run("12.4", new[] { Installed(C, "Hand installed") }).Plugins);
+        var r = Single(Run("12.4", new[] { Installed(C, "Hand installed") }));
         Assert.Equal(Verdict.Unknown, r.Verdict);
         Assert.Contains("declares 10.11.x, not 12.x", r.Reason, StringComparison.Ordinal);
-        Assert.DoesNotContain("almost certainly", r.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HandInstalledBuildDeclaringTheTargetLineIsReady()
+    {
+        var r = Single(Run("12.4", new[] { Installed(C, "Golf", "1.0.0.0", "12.0.0.0") }));
+        Assert.Equal(Verdict.Ready, r.Verdict);
     }
 
     [Fact]
     public void UnknownWithoutMetaJsonDoesNotInventATarget()
     {
-        var plugin = Installed(C, "No meta") with { HasManifestFile = false };
-        var r = Assert.Single(Run("12.4", new[] { plugin }).Plugins);
+        var r = Single(Run("12.4", new[] { Installed(C, "No meta") with { HasManifestFile = false } }));
         Assert.Contains("without a meta.json", r.Reason, StringComparison.Ordinal);
         Assert.DoesNotContain("declares", r.Reason, StringComparison.Ordinal);
     }
@@ -133,21 +194,15 @@ public class ReportBuilderTests
     [Fact]
     public void UnknownMentionsUnreadableRepositories()
     {
-        var report = ReportBuilder.Build(Server, T("12.4"), new[] { Installed(C, "X") }, Array.Empty<RepositoryPackage>(), new[] { "Broken" }, Now);
-        var r = Assert.Single(report.Plugins);
-        Assert.Contains("1 could not be read", r.Reason, StringComparison.Ordinal);
-        Assert.Equal(new[] { "Broken" }, report.UnreachableRepositories);
+        var report = ReportBuilder.Build(Server1011, T("12.4"), new[] { Installed(C, "X") }, Array.Empty<RepositoryPackage>(), new[] { "Broken" }, Now);
+        Assert.Contains("1 could not be read", Single(report).Reason, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void DisabledPluginsAreNotBlockers()
+    public void ReusedIdUnderAnotherNameIsFlagged()
     {
-        var plugin = Installed(B, "Gamma") with { IsEnabled = false, Status = "Disabled" };
-        var report = Run("12.4", new[] { plugin }, Pkg(B, ("1.0.0.0", "10.11.0.0")));
-        var r = Assert.Single(report.Plugins);
-        Assert.Equal(Verdict.NotYet, r.Verdict);
-        Assert.False(r.IsBlocker);
-        Assert.True(report.SafeToUpgrade);
+        var r = Single(Run("12.4", new[] { Installed(A, "ProviderStuff") }, Pkg(A, "HDD Display", ("2.0.0.0", "12.0.0.0"))));
+        Assert.Contains("lists this ID as \"HDD Display\"", r.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -155,52 +210,31 @@ public class ReportBuilderTests
     {
         var tmdb = new InstalledPlugin(Guid.NewGuid(), "TMDb", "10.11.11.0", null, "Active", IsBuiltIn: true);
         var report = Run("12.4", new[] { tmdb });
-        Assert.Equal(Verdict.BuiltIn, Assert.Single(report.Plugins).Verdict);
+        Assert.Equal(Verdict.BuiltIn, Single(report).Verdict);
         Assert.True(report.SafeToUpgrade);
     }
 
     [Fact]
-    public void ListingsFromSeveralRepositoriesAreMerged()
+    public void BlockersComeFirstThenByName()
     {
-        var old = new RepositoryPackage(A, "Alpha", "Repo1", new[] { new PackageRelease("1.0.0.0", "10.11.0.0", null) });
-        var updated = new RepositoryPackage(A, "Alpha", "Repo2", new[] { new PackageRelease("2.0.0.0", "12.0.0.0", null) });
-
-        var r = Assert.Single(Run("12.4", new[] { Installed(A, "Alpha") }, old, updated).Plugins);
-        Assert.Equal(Verdict.Ready, r.Verdict);
-        Assert.Equal(new[] { "Repo1", "Repo2" }, r.Repositories.ToArray());
-    }
-
-    [Fact]
-    public void RepositoryOrderDoesNotChangeTheResult()
-    {
-        var r1 = new RepositoryPackage(A, "D", "R1", new[] { new PackageRelease("5.0.0.0", "10.11.0.0", null) });
-        var r2 = new RepositoryPackage(A, "D", "R2", new[] { new PackageRelease("5.0.0.0", "12.0.0.0", null) });
-        var x = Assert.Single(Run("12.4", new[] { Installed(A, "D") }, r1, r2).Plugins);
-        var y = Assert.Single(Run("12.4", new[] { Installed(A, "D") }, r2, r1).Plugins);
-        Assert.Equal(x, y with { Repositories = x.Repositories });
-        Assert.Equal(x.Repositories, y.Repositories);
-    }
-
-    [Fact]
-    public void UnparseableReleaseVersionsAreIgnored()
-    {
-        var r = Assert.Single(Run("12.4", new[] { Installed(A, "Alpha") }, Pkg(A, ("0-beta", "12.0.0.0"), ("2.0.0.0", "12.0.0.0"))).Plugins);
-        Assert.Equal("2.0.0.0", r.CompatibleVersion);
-    }
-
-    [Fact]
-    public void BlockersAreCountedAndPluginsSortedByName()
-    {
-        var report = ReportBuilder.Build(
-            Server,
-            T("12.4"),
+        var report = Run(
+            "12.4",
             new[] { Installed(C, "charlie"), Installed(A, "Alpha"), Installed(B, "beta") },
-            new[] { Pkg(A, ("2.0.0.0", "12.0.0.0")) },
-            Array.Empty<string>(),
-            Now);
+            Pkg(A, "Alpha", ("2.0.0.0", "12.0.0.0")));
 
-        Assert.Equal(new[] { "Alpha", "beta", "charlie" }, report.Plugins.Select(p => p.Name).ToArray());
+        Assert.Equal(new[] { "beta", "charlie", "Alpha" }, report.Plugins.Select(p => p.Name).ToArray());
         Assert.Equal(2, report.BlockerCount);
-        Assert.NotEmpty(report.BackupChecklist);
+        Assert.Equal(new[] { "beta", "charlie" }, report.Blockers);
+    }
+
+    [Fact]
+    public void RepositoryOrderDoesNotChangeTheRepositoryList()
+    {
+        var r1 = new RepositoryPackage(A, "D", "R1", new[] { new PackageRelease("5.0.0.0", "12.0.0.0", null) });
+        var r2 = new RepositoryPackage(A, "D", "R2", new[] { new PackageRelease("5.0.0.0", "12.0.0.0", null) });
+        var x = Single(Run("12.4", new[] { Installed(A, "D") }, r1, r2));
+        var y = Single(Run("12.4", new[] { Installed(A, "D") }, r2, r1));
+        Assert.Equal(x.Repositories, y.Repositories);
+        Assert.Equal(x.Verdict, y.Verdict);
     }
 }

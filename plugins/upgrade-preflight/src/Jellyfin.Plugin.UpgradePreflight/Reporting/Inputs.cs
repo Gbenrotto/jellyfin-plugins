@@ -13,6 +13,7 @@ namespace Jellyfin.Plugin.UpgradePreflight.Reporting;
 /// <param name="IsBuiltIn">True for plugins shipped inside the server, which upgrade with it.</param>
 /// <param name="HasManifestFile">False when it was installed without a meta.json: the server then writes one itself, with its own version as targetAbi and an empty timestamp.</param>
 /// <param name="AutoUpdate">The plugin's auto-update setting; false means Jellyfin never updates it by itself.</param>
+/// <param name="IsLoaded">True when the server loaded it and it is running now.</param>
 public sealed record InstalledPlugin(
     Guid Id,
     string Name,
@@ -22,7 +23,8 @@ public sealed record InstalledPlugin(
     bool IsEnabled = true,
     bool IsBuiltIn = false,
     bool HasManifestFile = true,
-    bool AutoUpdate = true);
+    bool AutoUpdate = true,
+    bool IsLoaded = true);
 
 /// <summary>One release of a plugin, as listed in a repository manifest.</summary>
 public sealed record PackageRelease(string Version, string? TargetAbi, string? Timestamp);

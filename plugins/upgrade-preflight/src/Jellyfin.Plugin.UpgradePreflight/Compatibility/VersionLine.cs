@@ -14,9 +14,6 @@ namespace Jellyfin.Plugin.UpgradePreflight.Compatibility;
 /// </remarks>
 public readonly record struct VersionLine(int Major, int Minor)
 {
-    /// <summary>Gets the first version of the line, e.g. 12.0.0.0 or 10.11.0.0.</summary>
-    public Version Floor => new(Major, Minor, 0, 0);
-
     /// <summary>Returns the line a version belongs to.</summary>
     public static VersionLine Of(Version version)
     {
@@ -25,6 +22,14 @@ public readonly record struct VersionLine(int Major, int Minor)
             ? new VersionLine(version.Major, Math.Max(version.Minor, 0))
             : new VersionLine(version.Major, 0);
     }
+
+    /// <summary>Gets the line that follows this one: 10.10 is followed by 10.11, 10.11 by 12, 12 by 13.</summary>
+    public VersionLine Next => Major < 10 || (Major == 10 && Minor < 11)
+        ? new VersionLine(Major, Minor + 1)
+        : new VersionLine(Major <= 10 ? 12 : Major + 1, 0);
+
+    /// <summary>Compares two lines by age.</summary>
+    public bool IsOlderThan(VersionLine other) => Major != other.Major ? Major < other.Major : Minor < other.Minor;
 
     /// <inheritdoc />
     public override string ToString() => Major <= 10

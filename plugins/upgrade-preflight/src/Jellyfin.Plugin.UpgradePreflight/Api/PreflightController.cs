@@ -26,7 +26,7 @@ public class PreflightController : ControllerBase
         _reports = reports;
     }
 
-    /// <summary>Gets the report for the saved target (cached; rebuilt if the target or server version changed).</summary>
+    /// <summary>Gets the report for the saved target (cached; rebuilt if the target, server version, installed plugins or repositories changed).</summary>
     [HttpGet("Report")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<ActionResult<PreflightReport>> GetReport(CancellationToken cancellationToken)
@@ -50,6 +50,10 @@ public class PreflightController : ControllerBase
         else if (!UpgradeTarget.TryParse(target, out var parsed))
         {
             return BadRequest("Target must be a Jellyfin version line such as 13 or 10.11, or an exact version such as 12.4.");
+        }
+        else if (_reports.CheckTarget(parsed) is { } problem)
+        {
+            return BadRequest(problem);
         }
         else
         {

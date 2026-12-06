@@ -14,8 +14,8 @@ public static class ReportBuilder
 {
     /// <summary>Plain-words statement of the rule, shown on the page and in the JSON.</summary>
     public const string RuleNote =
-        "Ready means a repository lists a release declared for the target's line (targetAbi on that line and no newer than the target), "
-        + "and Jellyfin's updater will pick it. It shows the author built for that line, not that the plugin works. "
+        "Ready means a build declared for the target's line (its targetAbi) is installed already, or Jellyfin's updater will install one after the upgrade. "
+        + "It shows the author built for that line, not that the plugin works. "
         + "Not yet means nothing is declared for that line: the plugin may still load, but nothing confirms it. Always back up before a major upgrade.";
 
     private static readonly string[] Checklist =
@@ -27,6 +27,12 @@ public static class ReportBuilder
     };
 
     /// <summary>Builds the report.</summary>
+    /// <param name="serverVersion">This server's version.</param>
+    /// <param name="target">The upgrade target.</param>
+    /// <param name="installed">Installed plugins.</param>
+    /// <param name="packages">Repository listings, in repository order then manifest order.</param>
+    /// <param name="unreachableRepositories">Repositories that could not be read.</param>
+    /// <param name="nowUtc">The time to stamp on the report.</param>
     public static PreflightReport Build(
         Version serverVersion,
         UpgradeTarget target,
@@ -38,52 +44,84 @@ public static class ReportBuilder
         ArgumentNullException.ThrowIfNull(serverVersion);
         ArgumentNullException.ThrowIfNull(target);
 
-        // One plugin can be listed by several repositories; group listings by plugin ID.
-        var listingsById = packages
-            .GroupBy(p => p.Id)
-            .ToDictionary(g => g.Key, g => g.ToList());
+        var installedList = installed.ToList();
+        var listingsById = packages.GroupBy(p => p.Id).ToDictionary(g => g.Key, g => g.ToList());
+        var sameLine = target.Line == VersionLine.Of(serverVersion);
 
-        var results = installed
-            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(p => p.Version, StringComparer.Ordinal)
-            .Select(p => Evaluate(p, target, listingsById.GetValueOrDefault(p.Id), unreachableRepositories.Count))
+        // One unparseable targetAbi in a listing the updater reads makes Jellyfin's whole
+        // "Update Plugins" task fail, so no plugin gets updated automatically.
+        var warnings = new List<string>();
+        foreach (var plugin in installedList.Where(p => p.IsEnabled && p.AutoUpdate && !p.IsBuiltIn))
+        {
+            foreach (var listing in listingsById.GetValueOrDefault(plugin.Id) ?? new List<RepositoryPackage>())
+            {
+                var bad = listing.Releases.FirstOrDefault(r => CompatibilityRule.BreaksUpdater(r.TargetAbi));
+                if (bad is not null)
+                {
+                    warnings.Add(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Repository \"{listing.RepositoryName}\" lists {plugin.Name} {bad.Version} with targetAbi \"{bad.TargetAbi}\", which Jellyfin cannot read. Jellyfin's \"Update Plugins\" task will fail, so no plugin will update automatically: install updates by hand."));
+                }
+            }
+        }
+
+        var updaterWillFail = warnings.Count > 0;
+
+        var results = installedList
+            .Select(p => Evaluate(p, target, listingsById.GetValueOrDefault(p.Id), unreachableRepositories.Count, sameLine, updaterWillFail))
+            .OrderByDescending(r => r.IsBlocker)
+            .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.InstalledVersion, StringComparer.Ordinal)
             .ToList();
 
-        var blockers = results.Count(r => r.IsBlocker);
+        var blockers = results.Where(r => r.IsBlocker).Select(r => r.Name).ToList();
 
-        return new PreflightReport(
-            nowUtc,
-            serverVersion.ToString(),
-            target.ToString(),
-            target.IsWholeLine,
-            target.Line.ToString(),
-            blockers == 0,
-            blockers,
-            results.Count(r => r.Verdict == Verdict.ManualInstall),
-            results,
-            unreachableRepositories.ToList(),
-            Checklist,
-            RuleNote);
+        return new PreflightReport
+        {
+            GeneratedUtc = nowUtc,
+            ServerVersion = serverVersion.ToString(),
+            Target = target.ToString(),
+            TargetIsWholeLine = target.IsWholeLine,
+            TargetLine = target.Line.ToString(),
+            SafeToUpgrade = blockers.Count == 0,
+            BlockerCount = blockers.Count,
+            Blockers = blockers,
+            ManualInstallCount = results.Count(r => r.Verdict == Verdict.ManualInstall),
+            Warnings = warnings,
+            Plugins = results,
+            UnreachableRepositories = unreachableRepositories.ToList(),
+            BackupChecklist = Checklist,
+            RuleNote = RuleNote
+        };
     }
 
-    internal static PluginResult Evaluate(InstalledPlugin plugin, UpgradeTarget target, List<RepositoryPackage>? listings, int unreachableCount)
+    internal static PluginResult Evaluate(
+        InstalledPlugin plugin,
+        UpgradeTarget target,
+        List<RepositoryPackage>? listings,
+        int unreachableCount,
+        bool sameLine,
+        bool updaterWillFail)
     {
-        PluginResult Result(Verdict verdict, bool blocker, string reason, string? compatible = null, PackageRelease? newest = null, IReadOnlyList<string>? repos = null)
-            => new(
-                plugin.Id, plugin.Name, plugin.Version, plugin.TargetAbi, plugin.Status,
-                verdict,
-                blocker && plugin.IsEnabled,
-                plugin.IsEnabled ? reason : reason + " (Disabled, so it does not block the upgrade.)",
-                compatible, newest?.Version, newest?.TargetAbi, newest?.Timestamp,
-                repos ?? Array.Empty<string>());
-
         if (plugin.IsBuiltIn)
         {
-            return Result(Verdict.BuiltIn, false, "Ships with the Jellyfin server and upgrades with it.");
+            return Make(plugin, Verdict.BuiltIn, blocks: false, "Ships with the Jellyfin server and upgrades with it.");
         }
+
+        // Does the installed build itself declare the target line? (Not if the server wrote its meta.json.)
+        var installedIsBuiltFor = plugin.HasManifestFile && CompatibilityRule.IsBuiltFor(plugin.TargetAbi, target);
+        VersionParsing.TryParseStrict(plugin.Version, out var installedVersion);
+
+        // A plugin that already runs on this line cannot be broken by a patch upgrade within it.
+        var runsOnThisLineNow = sameLine && plugin.IsLoaded;
 
         if (listings is null || listings.Count == 0)
         {
+            if (installedIsBuiltFor)
+            {
+                return Make(plugin, Verdict.Ready, blocks: false, $"Not in any repository, but the installed build is declared for {VersionParsing.DescribeAbi(plugin.TargetAbi)}.");
+            }
+
             var reason = unreachableCount > 0
                 ? string.Create(CultureInfo.InvariantCulture, $"Not listed in any repository that could be read ({unreachableCount} could not be read). Cannot be checked.")
                 : "Not listed in any configured repository (installed by hand, or its repository was removed). Cannot be checked.";
@@ -94,70 +132,122 @@ public static class ReportBuilder
             }
             else if (VersionParsing.TryParseStrict(plugin.TargetAbi, out var abi) && VersionLine.Of(abi) != target.Line)
             {
-                reason += string.Create(
-                    CultureInfo.InvariantCulture,
-                    $" Its meta.json declares {VersionLine.Of(abi)}, not {target.Line}; it may need a rebuild.");
+                reason += $" Its meta.json declares {VersionLine.Of(abi)}, not {target.Line}; it may need a rebuild.";
             }
 
-            return Result(Verdict.Unknown, true, reason);
+            return Make(plugin, Verdict.Unknown, blocks: !runsOnThisLineNow, reason + (runsOnThisLineNow ? " It runs on this line now, so it does not block." : string.Empty));
         }
 
+        // Every release in listing order: repository order, then manifest order.
+        var releases = listings.SelectMany(l => l.Releases).ToList();
         var repositories = listings.Select(l => l.RepositoryName).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
+        var nameNote = NameMismatchNote(plugin, listings);
 
-        // Releases with a usable version number, newest first. Ties (the same version number
-        // published for two lines) are broken by the highest targetAbi, so the order never
-        // depends on repository order.
-        var releases = listings
-            .SelectMany(l => l.Releases)
-            .Select(r => (Release: r, Number: VersionParsing.TryParseStrict(r.Version, out var v) ? v : null, Abi: VersionParsing.TryParseStrict(r.TargetAbi, out var a) ? a : new Version(0, 0, 0, 0)))
-            .Where(x => x.Number is not null)
-            .OrderByDescending(x => x.Number)
-            .ThenByDescending(x => x.Abi)
-            .ToList();
+        var numbered = Numbered(releases);
+        var newest = numbered.Count > 0 ? numbered[0].Release : null;
+        var compatible = numbered.FirstOrDefault(r => CompatibilityRule.IsBuiltFor(r.Release.TargetAbi, target));
 
-        var newest = releases.Count > 0 ? releases[0].Release : null;
-        var compatible = releases.FirstOrDefault(x => CompatibilityRule.IsBuiltFor(x.Release.TargetAbi, target));
-
-        if (compatible.Release is not null)
+        PluginResult Listed(Verdict verdict, bool blocks, string reason, PackageRelease? release) => Make(plugin, verdict, blocks, reason + nameNote) with
         {
-            // What Jellyfin's updater would pick on the new server: the highest version it would
-            // offer (targetAbi empty or <= server) that is newer than the installed version.
-            // It applies no line check, so it can pick an old-line build, or nothing at all.
-            VersionParsing.TryParseStrict(plugin.Version, out var installedVersion);
-            var updaterPick = plugin.AutoUpdate
-                ? releases.FirstOrDefault(x =>
-                    CompatibilityRule.ServerWouldOffer(x.Release.TargetAbi, target)
-                    && (installedVersion is null || x.Number > installedVersion)).Release
-                : null;
+            CompatibleVersion = release?.Version,
+            NewestVersion = newest?.Version,
+            NewestTargetAbi = newest?.TargetAbi,
+            NewestTimestamp = newest?.Timestamp,
+            Repositories = repositories
+        };
 
-            if (updaterPick is not null && CompatibilityRule.IsBuiltFor(updaterPick.TargetAbi, target))
-            {
-                return Result(
-                    Verdict.Ready,
-                    false,
-                    string.Create(CultureInfo.InvariantCulture, $"Release {updaterPick.Version} is declared for {VersionParsing.Display(updaterPick.TargetAbi)}; Jellyfin's updater should pick it after the upgrade."),
-                    updaterPick.Version, newest, repositories);
-            }
-
-            var why = !plugin.AutoUpdate
-                ? "auto-update is off for this plugin"
-                : updaterPick is null
-                    ? "it is not newer than the installed version, so the updater skips it"
-                    : string.Create(CultureInfo.InvariantCulture, $"the updater would pick {updaterPick.Version} (declared for {VersionParsing.Display(updaterPick.TargetAbi)}) instead");
-
-            return Result(
-                Verdict.ManualInstall,
-                false,
-                string.Create(CultureInfo.InvariantCulture, $"Release {compatible.Release.Version} is declared for {VersionParsing.Display(compatible.Release.TargetAbi)}, but {why}. Install {compatible.Release.Version} by hand after upgrading."),
-                compatible.Release.Version, newest, repositories);
+        // 1. The installed build already declares the target line, and nothing newer for it is listed.
+        if (installedIsBuiltFor && (compatible.Release is null || (installedVersion is not null && installedVersion >= compatible.Number)))
+        {
+            return Listed(Verdict.Ready, blocks: false, $"Already installed: {plugin.Version} is declared for {VersionParsing.DescribeAbi(plugin.TargetAbi)}.", null);
         }
 
-        var notYet = newest is null
-            ? "Listed, but the repository gives no usable releases."
-            : string.Create(
-                CultureInfo.InvariantCulture,
-                $"No release is declared for {target.Line} yet. Newest is {newest.Version} (declared for {VersionParsing.Display(newest.TargetAbi)}). It may still load, but nothing confirms it.");
+        // 2. Nothing is declared for the target line.
+        if (compatible.Release is null)
+        {
+            var notYet = newest is null
+                ? "Listed, but the repository gives no usable releases."
+                : $"No release is declared for {target.Line} yet. Newest is {newest.Version} (declared for {VersionParsing.DescribeAbi(newest.TargetAbi)}). It may still load, but nothing confirms it.";
+            return Listed(Verdict.NotYet, blocks: !runsOnThisLineNow, notYet + (runsOnThisLineNow ? " It runs on this line now, so it does not block." : string.Empty), null);
+        }
 
-        return Result(Verdict.NotYet, true, notYet, null, newest, repositories);
+        // 3. A release for the target line exists. Will Jellyfin install it by itself?
+        var pick = updaterWillFail ? null : UpdaterModel.WouldInstall(plugin, releases, target);
+        if (pick is not null && CompatibilityRule.IsBuiltFor(pick.TargetAbi, target))
+        {
+            return Listed(Verdict.Ready, blocks: false, $"Release {pick.Version} is declared for {VersionParsing.DescribeAbi(pick.TargetAbi)}; Jellyfin's updater should install it after the upgrade.", pick);
+        }
+
+        string why;
+        if (updaterWillFail)
+        {
+            why = "Jellyfin's update task will fail on this server (see the warning above)";
+        }
+        else if (!plugin.IsEnabled)
+        {
+            why = "Jellyfin does not update disabled plugins";
+        }
+        else if (!plugin.AutoUpdate)
+        {
+            why = "auto-update is off for this plugin";
+        }
+        else if (pick is not null)
+        {
+            why = $"the updater would install {pick.Version} (declared for {VersionParsing.DescribeAbi(pick.TargetAbi)}) instead";
+        }
+        else if (installedVersion is not null && compatible.Number < installedVersion)
+        {
+            why = $"it is older than the installed {plugin.Version}, which is declared for {VersionParsing.DescribeAbi(plugin.TargetAbi)}. Either check {plugin.Version} still works after upgrading, or reinstall {compatible.Release.Version}";
+            return Listed(Verdict.ManualInstall, blocks: false, $"Release {compatible.Release.Version} is declared for {VersionParsing.DescribeAbi(compatible.Release.TargetAbi)}, but {why}.", compatible.Release);
+        }
+        else
+        {
+            why = "it is not newer than the installed version, so the updater skips it";
+        }
+
+        return Listed(
+            Verdict.ManualInstall,
+            blocks: false,
+            $"Release {compatible.Release.Version} is declared for {VersionParsing.DescribeAbi(compatible.Release.TargetAbi)}, but {why}. Install {compatible.Release.Version} by hand after upgrading.",
+            compatible.Release);
     }
+
+    /// <summary>Releases with a version Jellyfin can read, newest first; ties keep listing order (a stable sort, as Jellyfin's).</summary>
+    private static List<(PackageRelease Release, Version Number)> Numbered(IEnumerable<PackageRelease> releases)
+    {
+        var list = new List<(PackageRelease Release, Version Number)>();
+        foreach (var release in releases)
+        {
+            if (VersionParsing.TryParseStrict(release.Version, out var number))
+            {
+                list.Add((release, number));
+            }
+        }
+
+        return list.OrderByDescending(r => r.Number).ToList();
+    }
+
+    /// <summary>Some repositories reuse one ID for different plugins; say so when the listed name differs.</summary>
+    private static string NameMismatchNote(InstalledPlugin plugin, List<RepositoryPackage> listings)
+    {
+        if (listings.Any(l => string.Equals(l.Name, plugin.Name, StringComparison.OrdinalIgnoreCase)))
+        {
+            return string.Empty;
+        }
+
+        return $" Note: the repository lists this ID as \"{listings[0].Name}\", not \"{plugin.Name}\"; check it is the same plugin.";
+    }
+
+    /// <summary>A result with the common fields filled in. Disabled plugins never block.</summary>
+    private static PluginResult Make(InstalledPlugin plugin, Verdict verdict, bool blocks, string reason) => new()
+    {
+        Id = plugin.Id,
+        Name = plugin.Name,
+        InstalledVersion = plugin.Version,
+        InstalledTargetAbi = plugin.TargetAbi,
+        Status = plugin.Status,
+        Verdict = verdict,
+        IsBlocker = blocks && plugin.IsEnabled,
+        Reason = plugin.IsEnabled || verdict == Verdict.BuiltIn ? reason : reason + " (Disabled, so it does not block the upgrade.)"
+    };
 }

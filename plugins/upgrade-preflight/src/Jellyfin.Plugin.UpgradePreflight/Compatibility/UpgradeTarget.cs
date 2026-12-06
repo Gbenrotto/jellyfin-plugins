@@ -14,17 +14,9 @@ public sealed record UpgradeTarget(VersionLine Line, Version? Exact)
     public bool IsWholeLine => Exact is null;
 
     /// <summary>
-    /// Gets the version used as "the new server's version" when imitating Jellyfin's own checks.
-    /// For a whole line we have no exact number, so we use the highest possible version on it.
-    /// </summary>
-    public Version EffectiveServerVersion => Exact
-        ?? (Line.Major <= 10
-            ? new Version(Line.Major, Line.Minor, int.MaxValue, int.MaxValue)
-            : new Version(Line.Major, int.MaxValue, int.MaxValue, int.MaxValue));
-
-    /// <summary>
-    /// Parses what the admin typed. "13" or "12.x" mean the whole line (for 10.x lines,
-    /// "10.11" is the whole line). Anything with more parts is an exact version.
+    /// Parses what the admin typed.
+    /// Lines: "13", "13.x", "12", and for the old numbering "10.11" or "10.11.x".
+    /// Exact versions: anything with more parts, e.g. "12.4" or "10.11.6".
     /// Returns false for text that is not a plausible Jellyfin version.
     /// </summary>
     public static bool TryParse(string? text, [NotNullWhen(true)] out UpgradeTarget? target)
@@ -35,12 +27,7 @@ public sealed record UpgradeTarget(VersionLine Line, Version? Exact)
             return false;
         }
 
-        var t = text.Trim();
-        if (t.StartsWith('v') || t.StartsWith('V'))
-        {
-            t = t[1..];
-        }
-
+        var t = text.Trim().TrimStart('v', 'V');
         if (t.EndsWith(".x", StringComparison.OrdinalIgnoreCase))
         {
             t = t[..^2];
@@ -52,52 +39,99 @@ public sealed record UpgradeTarget(VersionLine Line, Version? Exact)
             return false;
         }
 
-        var numbers = new int[parts.Length];
+        var n = new int[4];
         for (var i = 0; i < parts.Length; i++)
         {
-            if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out numbers[i]) || numbers[i] > 9999)
+            if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out n[i]) || n[i] > 9999)
             {
                 return false;
             }
         }
 
-        var major = numbers[0];
-        if (major < 10 || major == 11 || major > 99)
+        var major = n[0];
+        if (major == 10)
         {
-            // Jellyfin went from 10.x straight to 12; anything else is a typo.
-            return false;
-        }
-
-        var lineOnly = major <= 10 ? numbers.Length <= 2 : numbers.Length == 1;
-        if (lineOnly)
-        {
-            if (major <= 10 && numbers.Length == 1)
+            // Old numbering: the line is 10.minor, so "10" alone names nothing.
+            if (parts.Length == 1)
             {
-                return false; // "10" alone does not name a line.
+                return false;
             }
 
-            target = new UpgradeTarget(new VersionLine(major, major <= 10 ? numbers[1] : 0), null);
+            target = parts.Length == 2
+                ? new UpgradeTarget(new VersionLine(10, n[1]), null)
+                : new UpgradeTarget(new VersionLine(10, n[1]), new Version(10, n[1], n[2], n[3]));
             return true;
         }
 
-        var exact = new Version(
-            numbers[0],
-            numbers.Length > 1 ? numbers[1] : 0,
-            numbers.Length > 2 ? numbers[2] : 0,
-            numbers.Length > 3 ? numbers[3] : 0);
-        target = new UpgradeTarget(VersionLine.Of(exact), exact);
-        return true;
+        if (major >= 12 && major <= 99)
+        {
+            target = parts.Length == 1
+                ? new UpgradeTarget(new VersionLine(major, 0), null)
+                : new UpgradeTarget(new VersionLine(major, 0), new Version(major, n[1], n[2], n[3]));
+            return true;
+        }
+
+        // Jellyfin went from 10.x straight to 12; anything else is a typo.
+        return false;
     }
 
-    /// <summary>The next line after a server version: 10.11 is followed by 12, otherwise major + 1.</summary>
+    /// <summary>The default target: the next line after the server's.</summary>
     public static UpgradeTarget NextLineAfter(Version server)
     {
         ArgumentNullException.ThrowIfNull(server);
-        var current = VersionLine.Of(server);
-        var nextMajor = current.Major <= 10 ? 12 : current.Major + 1;
-        return new UpgradeTarget(new VersionLine(nextMajor, 0), null);
+        return new UpgradeTarget(VersionLine.Of(server).Next, null);
+    }
+
+    /// <summary>
+    /// Says why a target makes no sense for this server, or returns null if it is fine.
+    /// A target must be a later line, the server's own line as a whole (meaning its newest
+    /// patch), or an exact version newer than the server.
+    /// </summary>
+    public string? ProblemFor(Version server)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        var serverLine = VersionLine.Of(server);
+        if (Line.IsOlderThan(serverLine))
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{this} is older than this server ({server}).");
+        }
+
+        if (Exact is not null && Exact <= server)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"This server is already on {server}; choose a newer version.");
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether a release with this targetAbi will load on the target server. Jellyfin only checks
+    /// a floor (server >= targetAbi). For a whole line we do not know the exact future version, so
+    /// any targetAbi on that line counts.
+    /// </summary>
+    public bool Accepts(Version abi)
+    {
+        ArgumentNullException.ThrowIfNull(abi);
+        if (Exact is not null)
+        {
+            return abi <= Exact;
+        }
+
+        // Whole line: anything declared for this line or an older one.
+        return !Line.IsOlderThan(VersionLine.Of(abi));
     }
 
     /// <inheritdoc />
-    public override string ToString() => Exact?.ToString() ?? Line.ToString();
+    public override string ToString()
+    {
+        if (Exact is null)
+        {
+            return Line.ToString();
+        }
+
+        // Show "12.4" or "10.11.6", not "12.4.0.0".
+        return Exact.Revision > 0 ? Exact.ToString()
+            : Exact.Build > 0 ? Exact.ToString(3)
+            : Exact.ToString(2);
+    }
 }

@@ -33,6 +33,7 @@ public class CompatibilityRuleTests
     [InlineData("", "12.4", false)]
     [InlineData("12", "12", false)]
     [InlineData("v12.0", "12", false)]
+    [InlineData("12.5.0.0", "12", true)]       // whole line: any 12.x release counts
     [InlineData("not-a-version", "12.4", false)]
     public void IsBuiltFor(string? targetAbi, string target, bool expected)
     {
@@ -67,9 +68,9 @@ public class CompatibilityRuleTests
     [InlineData("13.x", true, "13.x")]
     [InlineData("v12", true, "12.x")]
     [InlineData("10.11", true, "10.11.x")]
-    [InlineData("12.4", false, "12.4.0.0")]
-    [InlineData(" 12.4.1 ", false, "12.4.1.0")]
-    [InlineData("10.11.11", false, "10.11.11.0")]
+    [InlineData("12.4", false, "12.4")]
+    [InlineData(" 12.4.1 ", false, "12.4.1")]
+    [InlineData("10.11.11", false, "10.11.11")]
     public void TargetParsing(string text, bool wholeLine, string shown)
     {
         var t = T(text);
@@ -96,10 +97,44 @@ public class CompatibilityRuleTests
 
     [Theory]
     [InlineData("10.11.11.0", "12.x")]
-    [InlineData("10.10.7.0", "12.x")]
+    [InlineData("10.10.7.0", "10.11.x")]
     [InlineData("12.4.0.0", "13.x")]
     public void NextLine(string server, string expected)
     {
         Assert.Equal(expected, UpgradeTarget.NextLineAfter(Version.Parse(server)).ToString());
+    }
+
+    [Theory]
+    [InlineData("13", "12.4.0.0", null)]
+    [InlineData("12", "12.1.0.0", null)]          // same line as a whole: newest patch
+    [InlineData("12.4", "12.1.0.0", null)]
+    [InlineData("12.4", "12.4.0.0", "already")]
+    [InlineData("12.1", "12.4.0.0", "already")]
+    [InlineData("10.11", "12.4.0.0", "older")]
+    [InlineData("12", "10.11.11.0", null)]
+    public void TargetProblems(string target, string server, string? expected)
+    {
+        var problem = T(target).ProblemFor(Version.Parse(server));
+        if (expected is null)
+        {
+            Assert.Null(problem);
+        }
+        else
+        {
+            Assert.Contains(expected, problem, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("12.0.0.0", false)]
+    [InlineData("12.0", false)]
+    [InlineData("12", true)]
+    [InlineData("v12.0", true)]
+    [InlineData("abc", true)]
+    public void BreaksUpdater(string? abi, bool expected)
+    {
+        Assert.Equal(expected, CompatibilityRule.BreaksUpdater(abi));
     }
 }

@@ -33,6 +33,14 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         "Before a Jellyfin upgrade, reports which installed plugins have a build for the target version. Read-only.";
 
     /// <inheritdoc />
+    public override void OnUninstalling()
+    {
+        // Remove the cached report. Jellyfin keeps the settings file and task history itself.
+        Reporting.ReportService.DeleteCacheFile();
+        base.OnUninstalling();
+    }
+
+    /// <inheritdoc />
     public IEnumerable<PluginPageInfo> GetPages()
     {
         return new[]

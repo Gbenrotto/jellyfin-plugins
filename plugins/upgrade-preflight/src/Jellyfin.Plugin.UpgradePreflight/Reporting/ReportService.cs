@@ -27,18 +27,20 @@ namespace Jellyfin.Plugin.UpgradePreflight.Reporting;
 /// We pass filterIncompatible: false so releases for newer lines are kept; the server's
 /// normal catalogue view hides them.
 ///
-/// The cached report always belongs to the saved target setting. A check for any other
-/// target is returned but not cached, so the page, the weekly task and GET always agree.
+/// The cached report always belongs to the saved target. A check for any other target is
+/// returned but not cached, so the page, the weekly task and GET always agree. The cache is
+/// rebuilt when the saved target, the server version, the installed plugins or the
+/// repository list change.
 /// </remarks>
 public class ReportService
 {
-    /// <summary>How long one repository may take before it is reported as unreachable.</summary>
+    /// <summary>How long one repository may take. Repositories are read in parallel.</summary>
     private static readonly TimeSpan RepositoryTimeout = TimeSpan.FromSeconds(30);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
     };
 
     private readonly IServerApplicationHost _appHost;
@@ -47,8 +49,10 @@ public class ReportService
     private readonly IPluginManager _pluginManager;
     private readonly IInstallationManager _installationManager;
     private readonly ILogger<ReportService> _logger;
-    private readonly SemaphoreSlim _lock = new(1, 1);
-    private PreflightReport? _cached;
+
+    // Only one report is built at a time. Reads of the cached copy never wait for this.
+    private readonly SemaphoreSlim _buildLock = new(1, 1);
+    private volatile CachedReport? _cached;
 
     /// <summary>Initializes a new instance of the <see cref="ReportService"/> class.</summary>
     public ReportService(
@@ -72,48 +76,54 @@ public class ReportService
 
     private static string CachePath => Path.Combine(Self.DataFolderPath, "last-report.json");
 
-    /// <summary>The saved target, or the next line after this server when none is saved (or it is invalid).</summary>
+    /// <summary>
+    /// The saved target, or the next line after this server when none is saved, or the saved
+    /// one is invalid or no longer ahead of the server (for example after upgrading to it).
+    /// </summary>
     public UpgradeTarget ConfiguredTarget()
     {
-        return UpgradeTarget.TryParse(Self.Configuration.TargetVersion, out var saved)
+        var server = _appHost.ApplicationVersion;
+        return UpgradeTarget.TryParse(Self.Configuration.TargetVersion, out var saved) && saved.ProblemFor(server) is null
             ? saved
-            : UpgradeTarget.NextLineAfter(_appHost.ApplicationVersion);
+            : UpgradeTarget.NextLineAfter(server);
     }
 
+    /// <summary>Checks a target typed by the admin. Returns null if it is usable, otherwise why not.</summary>
+    public string? CheckTarget(UpgradeTarget target) => target.ProblemFor(_appHost.ApplicationVersion);
+
     /// <summary>
-    /// Returns the report for the saved target: the cached one if it still matches the saved
-    /// target and this server's version, otherwise a fresh one.
+    /// Returns the report for the saved target: the cached one if it is still valid,
+    /// otherwise a fresh one.
     /// </summary>
     public async Task<PreflightReport> GetCurrentAsync(CancellationToken cancellationToken)
     {
         var target = ConfiguredTarget();
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        var key = CacheKey(target);
+
+        var cached = _cached ?? (_cached = ReadCacheFile());
+        if (cached is not null && cached.Key == key)
         {
-            _cached ??= ReadCacheFile();
-            if (_cached is not null
-                && _cached.Target == target.ToString()
-                && _cached.ServerVersion == _appHost.ApplicationVersion.ToString()
-                && _cached.PluginsFingerprint == Fingerprint())
-            {
-                return _cached;
-            }
-        }
-        finally
-        {
-            _lock.Release();
+            return cached.Report;
         }
 
-        return await BuildAsync(target, cancellationToken).ConfigureAwait(false);
+        return await BuildAsync(target, cancellationToken, reuseIfCurrent: true).ConfigureAwait(false);
     }
 
     /// <summary>Builds a fresh report for a target. Caches it only when it is the saved target.</summary>
-    public async Task<PreflightReport> BuildAsync(UpgradeTarget target, CancellationToken cancellationToken)
+    /// <param name="target">The target.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="reuseIfCurrent">If another request built a valid report while this one waited, return that instead of building again.</param>
+    public async Task<PreflightReport> BuildAsync(UpgradeTarget target, CancellationToken cancellationToken, bool reuseIfCurrent = false)
     {
         ArgumentNullException.ThrowIfNull(target);
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _buildLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (reuseIfCurrent && _cached is { } current && current.Key == CacheKey(target))
+            {
+                return current.Report;
+            }
+
             var installed = _pluginManager.Plugins
                 .Where(p => p.Id != Self.Id) // Do not report on ourselves.
                 .Where(p => p.Manifest.Status is not (PluginStatus.Deleted or PluginStatus.Superseded))
@@ -126,19 +136,20 @@ public class ReportService
                     IsEnabled: p.Manifest.Status != PluginStatus.Disabled,
                     IsBuiltIn: IsBuiltIn(p.Path),
                     HasManifestFile: p.Manifest.Timestamp != default,
-                    AutoUpdate: p.Manifest.AutoUpdate))
+                    AutoUpdate: p.Manifest.AutoUpdate,
+                    IsLoaded: p.IsEnabledAndSupported && p.Instance is not null))
                 .ToList();
 
             var (packages, unreachable) = await ReadRepositoriesAsync(cancellationToken).ConfigureAwait(false);
 
             var report = ReportBuilder.Build(
-                _appHost.ApplicationVersion, target, installed, packages, unreachable, DateTime.UtcNow)
-                with { PluginsFingerprint = Fingerprint() };
+                _appHost.ApplicationVersion, target, installed, packages, unreachable, DateTime.UtcNow);
 
             if (target == ConfiguredTarget())
             {
-                _cached = report;
-                WriteCacheFile(report);
+                var entry = new CachedReport(CacheKey(target), report);
+                _cached = entry;
+                WriteCacheFile(entry);
             }
 
             _logger.LogInformation(
@@ -151,67 +162,105 @@ public class ReportService
         }
         finally
         {
-            _lock.Release();
+            _buildLock.Release();
+        }
+    }
+
+    /// <summary>Deletes the cached report. Called when the plugin is uninstalled.</summary>
+    public static void DeleteCacheFile()
+    {
+        try
+        {
+            File.Delete(CachePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Nothing useful to do; Jellyfin is removing the plugin anyway.
         }
     }
 
     /// <summary>
-    /// Reads every enabled repository. A repository that fails for any reason (timeout,
-    /// network, a manifest Jellyfin cannot parse) is listed as unreachable; it never stops
-    /// the rest of the report.
+    /// Reads every enabled repository in parallel, each with its own time limit. A repository
+    /// that fails for any reason (timeout, network, a manifest Jellyfin cannot parse) is listed
+    /// as unreachable; it never stops the rest of the report. Results keep the configured
+    /// repository order, which Jellyfin's updater also uses.
     /// </summary>
     private async Task<(List<RepositoryPackage> Packages, List<string> Unreachable)> ReadRepositoriesAsync(CancellationToken cancellationToken)
     {
+        var repos = _config.Configuration.PluginRepositories.Where(r => r.Enabled).ToList();
+        var reads = repos.Select(r => ReadOneAsync(r.Name, r.Url, cancellationToken)).ToList();
+        var results = await Task.WhenAll(reads).ConfigureAwait(false);
+
         var packages = new List<RepositoryPackage>();
         var unreachable = new List<string>();
-
-        foreach (var repo in _config.Configuration.PluginRepositories.Where(r => r.Enabled))
+        foreach (var (name, listed) in results)
         {
-            var name = string.IsNullOrWhiteSpace(repo.Name) ? (repo.Url ?? "unnamed") : repo.Name;
-            if (string.IsNullOrWhiteSpace(repo.Url))
+            if (listed is null)
             {
                 unreachable.Add(name);
-                continue;
             }
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(RepositoryTimeout);
-            try
+            else
             {
-                // GetPackages returns an empty array for some errors (404, bad JSON) and throws
-                // for others (timeouts, null entries, bad version strings).
-                var listed = await _installationManager.GetPackages(name, repo.Url, false, timeout.Token).ConfigureAwait(false);
-                if (listed.Length == 0)
-                {
-                    unreachable.Add(name);
-                    continue;
-                }
-
-                foreach (var p in listed.Where(p => p?.Versions is not null))
-                {
-                    packages.Add(new RepositoryPackage(
-                        p.Id,
-                        p.Name ?? string.Empty,
-                        name,
-                        p.Versions.Where(v => v is not null).Select(v => new PackageRelease(v.Version, v.TargetAbi, v.Timestamp)).ToList()));
-                }
-            }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-            {
-                _logger.LogWarning(ex, "Upgrade Preflight: could not read repository {Repository}", name);
-                unreachable.Add(name);
+                packages.AddRange(listed);
             }
         }
 
         return (packages, unreachable);
     }
 
-    /// <summary>Identifies the installed plugin set, so a cached report is rebuilt when plugins change.</summary>
-    private string Fingerprint() => string.Join(
-        ';',
-        _pluginManager.Plugins
+    private async Task<(string Name, List<RepositoryPackage>? Packages)> ReadOneAsync(string? repoName, string? url, CancellationToken cancellationToken)
+    {
+        var name = string.IsNullOrWhiteSpace(repoName) ? (url ?? "unnamed") : repoName;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return (name, null);
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(RepositoryTimeout);
+        try
+        {
+            // GetPackages returns an empty array for some errors (404, bad JSON) and throws
+            // for others (timeouts, null entries, bad version strings).
+            var listed = await _installationManager.GetPackages(name, url, false, timeout.Token).ConfigureAwait(false);
+            if (listed.Length == 0)
+            {
+                return (name, null);
+            }
+
+            var packages = new List<RepositoryPackage>();
+            foreach (var p in listed.Where(p => p?.Versions is not null))
+            {
+                var releases = p.Versions
+                    .Where(v => v is not null)
+                    .Select(v => new PackageRelease(v.Version, v.TargetAbi, v.Timestamp))
+                    .ToList();
+                packages.Add(new RepositoryPackage(p.Id, p.Name ?? string.Empty, name, releases));
+            }
+
+            return (name, packages);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Upgrade Preflight: could not read repository {Repository}", name);
+            return (name, null);
+        }
+    }
+
+    /// <summary>
+    /// What a cached report depends on: target, server version, installed plugins and the
+    /// repository list. If any of them changes, the cached report is rebuilt.
+    /// </summary>
+    private string CacheKey(UpgradeTarget target)
+    {
+        var plugins = _pluginManager.Plugins
             .Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Id:N}:{p.Version}:{p.Manifest.Status}"))
-            .OrderBy(s => s, StringComparer.Ordinal));
+            .OrderBy(s => s, StringComparer.Ordinal);
+        var repos = _config.Configuration.PluginRepositories
+            .Where(r => r.Enabled)
+            .Select(r => r.Url ?? string.Empty);
+        return string.Join('|', target.ToString(), _appHost.ApplicationVersion.ToString(), string.Join(';', plugins), string.Join(';', repos));
+    }
 
     private static string DescribeStatus(LocalPlugin p)
     {
@@ -231,11 +280,11 @@ public class ReportService
     /// </summary>
     private bool IsBuiltIn(string pluginPath)
     {
-        var pluginsRoot = Path.GetFullPath(_appPaths.PluginsPath) + Path.DirectorySeparatorChar;
+        var pluginsRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_appPaths.PluginsPath)) + Path.DirectorySeparatorChar;
         return !Path.GetFullPath(pluginPath).StartsWith(pluginsRoot, StringComparison.Ordinal);
     }
 
-    private PreflightReport? ReadCacheFile()
+    private CachedReport? ReadCacheFile()
     {
         try
         {
@@ -244,32 +293,53 @@ public class ReportService
                 return null;
             }
 
-            var report = JsonSerializer.Deserialize<PreflightReport>(File.ReadAllText(CachePath), JsonOptions);
+            var entry = JsonSerializer.Deserialize<CachedReport>(File.ReadAllText(CachePath), JsonOptions);
 
-            // Treat an incomplete or tampered file as missing.
-            return report?.Plugins is null || report.Target is null || report.ServerVersion is null ? null : report;
+            // Treat an old-format, incomplete or tampered file as missing.
+            return entry is { Schema: CachedReport.CurrentSchema, Key: not null, Report.Plugins: not null } ? entry : null;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            _logger.LogWarning(ex, "Upgrade Preflight: cached report unreadable; it will be rebuilt");
+            _logger.LogInformation("Upgrade Preflight: ignoring unreadable or old cached report ({Error})", ex.Message);
             return null;
         }
     }
 
-    private void WriteCacheFile(PreflightReport report)
+    private void WriteCacheFile(CachedReport entry)
     {
+        // Write to a new, uniquely named file, then swap it in, so a reader never sees half a
+        // file and nothing planted at a fixed temporary name is ever followed.
+        var temp = Path.Combine(Self.DataFolderPath, "last-report." + Path.GetRandomFileName() + ".tmp");
         try
         {
-            // Write to a temporary file, then swap it in, so a reader never sees half a file.
             Directory.CreateDirectory(Self.DataFolderPath);
-            var temp = CachePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(report, JsonOptions));
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+            {
+                JsonSerializer.Serialize(stream, entry, JsonOptions);
+            }
+
             File.Move(temp, CachePath, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // The in-memory copy still serves requests; only the copy on disk is lost.
             _logger.LogWarning(ex, "Upgrade Preflight: could not save the report to disk");
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(cleanup, "Upgrade Preflight: could not remove {Temp}", temp);
+            }
         }
+    }
+
+    /// <summary>What is stored on disk: the report plus what it depends on.</summary>
+    private sealed record CachedReport(string Key, PreflightReport Report)
+    {
+        public const int CurrentSchema = 3;
+
+        public int Schema { get; init; } = CurrentSchema;
     }
 }

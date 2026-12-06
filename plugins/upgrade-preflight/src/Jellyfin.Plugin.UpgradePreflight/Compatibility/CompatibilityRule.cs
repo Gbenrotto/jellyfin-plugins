@@ -3,45 +3,38 @@ using System;
 namespace Jellyfin.Plugin.UpgradePreflight.Compatibility;
 
 /// <summary>
-/// Decides whether a plugin release is built for the target line.
+/// The two questions the report asks about a single release.
 /// </summary>
-/// <remarks>
-/// The server's own check is a floor only: it loads a plugin when
-/// server version >= targetAbi. A build for an older line passes that check; whether it
-/// then works depends on which server interfaces it uses, so it is "unverified", not
-/// "broken". This rule answers a narrower question: did the author declare a build for
-/// the target's line, no newer than the target? A "true" here means the author built
-/// for that line. It does not prove the plugin works.
-/// </remarks>
 public static class CompatibilityRule
 {
-    /// <summary>Returns true when a release with this targetAbi is declared for the target's line and will load on it.</summary>
+    /// <summary>
+    /// Is this release declared for the target's line? True when its targetAbi parses, is on
+    /// the target's line, and the target server will accept it.
+    /// True means the author built for that line. It does not prove the plugin works.
+    /// </summary>
     public static bool IsBuiltFor(string? targetAbi, UpgradeTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        if (!VersionParsing.TryParseStrict(targetAbi, out var abi))
-        {
-            // Missing or unparseable: the server treats these as "any version", so the
-            // author has declared nothing we can check. Never claim a line for it.
-            return false;
-        }
-
-        return VersionLine.Of(abi) == target.Line && abi <= target.EffectiveServerVersion;
+        return VersionParsing.TryParseStrict(targetAbi, out var abi)
+            && VersionLine.Of(abi) == target.Line
+            && target.Accepts(abi);
     }
 
     /// <summary>
-    /// Imitates Jellyfin's own filter on the new server: a release is offered when its
-    /// targetAbi is empty, or parses and is no newer than the server.
+    /// Would Jellyfin's catalogue on the target server offer this release? Jellyfin drops a
+    /// release only when its targetAbi parses and is newer than the server; empty or
+    /// unparseable values are kept.
     /// </summary>
     public static bool ServerWouldOffer(string? targetAbi, UpgradeTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        if (string.IsNullOrEmpty(targetAbi))
-        {
-            return true;
-        }
-
-        // Jellyfin's catalogue treats unparseable values as 0.0.0.1 (offered everywhere).
-        return !VersionParsing.TryParseStrict(targetAbi, out var abi) || abi <= target.EffectiveServerVersion;
+        return !VersionParsing.TryParseStrict(targetAbi, out var abi) || target.Accepts(abi);
     }
+
+    /// <summary>
+    /// Would this targetAbi crash Jellyfin's "Update Plugins" task? The updater calls
+    /// Version.Parse on every non-empty targetAbi, which throws on values like "12" or "v12.0".
+    /// </summary>
+    public static bool BreaksUpdater(string? targetAbi) =>
+        !string.IsNullOrEmpty(targetAbi) && !VersionParsing.TryParseStrict(targetAbi, out _);
 }
