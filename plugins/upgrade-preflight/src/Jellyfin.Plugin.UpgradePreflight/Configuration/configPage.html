@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Upgrade Preflight</title>
+</head>
+<body>
+<div id="UpgradePreflightPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+    <div data-role="content">
+        <div class="content-primary">
+            <h2>Upgrade Preflight</h2>
+            <p>Checks which installed plugins have a build for the Jellyfin version you plan to upgrade to. It changes nothing.</p>
+
+            <form id="UpgradePreflightForm">
+                <div class="inputContainer">
+                    <input is="emby-input" type="text" id="TargetVersion" label="Target version (e.g. 12.4 or 13). Leave empty for the next major version." />
+                </div>
+                <button is="emby-button" type="submit" class="raised button-submit block emby-button">
+                    <span>Save and check now</span>
+                </button>
+            </form>
+
+            <div id="upSummary" style="margin-top:1.5em;"></div>
+            <table id="upTable" style="width:100%;border-collapse:collapse;margin-top:1em;">
+                <thead>
+                    <tr>
+                        <th style="text-align:left;">Plugin</th>
+                        <th style="text-align:left;">Installed</th>
+                        <th style="text-align:left;">Verdict</th>
+                        <th style="text-align:left;">Reason</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+            <h3>Before you upgrade</h3>
+            <ol id="upChecklist"></ol>
+            <p id="upRule" style="opacity:0.7;"></p>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var pluginId = '6d744501-06c0-4785-b469-f6bd4fb4781d';
+            var page = document.querySelector('#UpgradePreflightPage');
+            var labels = { Ready: 'Ready', NotYet: 'Not yet', Unknown: 'Unknown', BuiltIn: 'Built in' };
+
+            // All report text comes from third-party manifests, so it is only ever set
+            // with textContent, never as HTML.
+            function cell(row, text) {
+                var td = document.createElement('td');
+                td.textContent = text == null ? '' : String(text);
+                td.style.padding = '0.4em 0.6em 0.4em 0';
+                td.style.verticalAlign = 'top';
+                row.appendChild(td);
+                return td;
+            }
+
+            function verdictName(v) {
+                // System.Text.Json writes enums as numbers by default.
+                var names = ['Ready', 'NotYet', 'Unknown', 'BuiltIn'];
+                return typeof v === 'number' ? names[v] : v;
+            }
+
+            function render(report) {
+                var summary = page.querySelector('#upSummary');
+                summary.textContent = (report.SafeToUpgrade
+                    ? 'No blocking plugins for ' + report.TargetVersion + ' (' + report.TargetLine + ').'
+                    : report.BlockerCount + ' plugin(s) block a safe upgrade to ' + report.TargetVersion + ' (' + report.TargetLine + ').')
+                    + ' Server is ' + report.ServerVersion + '. Checked ' + new Date(report.GeneratedUtc).toLocaleString() + '.';
+                if (report.UnreachableRepositories && report.UnreachableRepositories.length) {
+                    summary.textContent += ' Could not read: ' + report.UnreachableRepositories.join(', ') + '.';
+                }
+
+                var body = page.querySelector('#upTable tbody');
+                body.textContent = '';
+                report.Plugins.forEach(function (p) {
+                    var tr = document.createElement('tr');
+                    cell(tr, p.Name);
+                    cell(tr, p.InstalledVersion);
+                    var v = verdictName(p.Verdict);
+                    var vc = cell(tr, labels[v] || v);
+                    vc.style.fontWeight = 'bold';
+                    vc.style.color = (v === 'Ready' || v === 'BuiltIn') ? '#4caf50' : (v === 'NotYet' ? '#e53935' : '#fb8c00');
+                    cell(tr, p.Reason);
+                    body.appendChild(tr);
+                });
+
+                var list = page.querySelector('#upChecklist');
+                list.textContent = '';
+                report.BackupChecklist.forEach(function (item) {
+                    var li = document.createElement('li');
+                    li.textContent = item;
+                    list.appendChild(li);
+                });
+                page.querySelector('#upRule').textContent = report.RuleNote;
+            }
+
+            function fail(err) {
+                Dashboard.hideLoadingMsg();
+                page.querySelector('#upSummary').textContent = 'Could not load the report. Check the server log for "Upgrade Preflight".';
+                console.error(err);
+            }
+
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    page.querySelector('#TargetVersion').value = config.TargetVersion || '';
+                    return ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('UpgradePreflight/Report'), dataType: 'json' });
+                }).then(function (report) {
+                    render(report);
+                    Dashboard.hideLoadingMsg();
+                }).catch(fail);
+            });
+
+            page.querySelector('#UpgradePreflightForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                var target = page.querySelector('#TargetVersion').value.trim();
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    config.TargetVersion = target;
+                    return ApiClient.updatePluginConfiguration(pluginId, config);
+                }).then(function () {
+                    var url = ApiClient.getUrl('UpgradePreflight/Report/Refresh', target ? { target: target } : {});
+                    return ApiClient.ajax({ type: 'POST', url: url, dataType: 'json' });
+                }).then(function (report) {
+                    render(report);
+                    Dashboard.hideLoadingMsg();
+                }).catch(fail);
+                return false;
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>
