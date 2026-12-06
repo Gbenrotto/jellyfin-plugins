@@ -7,7 +7,7 @@ using MediaBrowser.Model.Tasks;
 
 namespace Jellyfin.Plugin.UpgradePreflight.Tasks;
 
-/// <summary>Weekly refresh of the report, so the page loads instantly and shows progress over time.</summary>
+/// <summary>Weekly refresh of the report for the saved target, so the page loads instantly.</summary>
 public class PreflightTask : IScheduledTask
 {
     private readonly ReportService _reports;
@@ -34,7 +34,7 @@ public class PreflightTask : IScheduledTask
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
         progress.Report(0);
-        await _reports.RefreshAsync(_reports.ResolveTarget(null), cancellationToken).ConfigureAwait(false);
+        await _reports.BuildAsync(_reports.ConfiguredTarget(), cancellationToken).ConfigureAwait(false);
         progress.Report(100);
     }
 

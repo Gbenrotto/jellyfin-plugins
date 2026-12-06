@@ -14,8 +14,9 @@ public static class ReportBuilder
 {
     /// <summary>Plain-words statement of the rule, shown on the page and in the JSON.</summary>
     public const string RuleNote =
-        "Ready means a repository lists a release whose targetAbi is on the target's line and no newer than the target. "
-        + "It shows the author built for that line, not that the plugin works. Always back up before a major upgrade.";
+        "Ready means a repository lists a release declared for the target's line (targetAbi on that line and no newer than the target), "
+        + "and Jellyfin's updater will pick it. It shows the author built for that line, not that the plugin works. "
+        + "Not yet means nothing is declared for that line: the plugin may still load, but nothing confirms it. Always back up before a major upgrade.";
 
     private static readonly string[] Checklist =
     {
@@ -28,10 +29,10 @@ public static class ReportBuilder
     /// <summary>Builds the report.</summary>
     public static PreflightReport Build(
         Version serverVersion,
-        Version target,
+        UpgradeTarget target,
         IEnumerable<InstalledPlugin> installed,
         IEnumerable<RepositoryPackage> packages,
-        IEnumerable<string> unreachableRepositories,
+        IReadOnlyCollection<string> unreachableRepositories,
         DateTime nowUtc)
     {
         ArgumentNullException.ThrowIfNull(serverVersion);
@@ -44,79 +45,119 @@ public static class ReportBuilder
 
         var results = installed
             .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(p => Evaluate(p, target, listingsById.GetValueOrDefault(p.Id)))
+            .ThenBy(p => p.Version, StringComparer.Ordinal)
+            .Select(p => Evaluate(p, target, listingsById.GetValueOrDefault(p.Id), unreachableRepositories.Count))
             .ToList();
 
-        var blockers = results.Count(r => r.Verdict is Verdict.NotYet or Verdict.Unknown);
-        var normalisedTarget = VersionParsing.Normalise(target);
+        var blockers = results.Count(r => r.IsBlocker);
 
         return new PreflightReport(
             nowUtc,
             serverVersion.ToString(),
-            normalisedTarget.ToString(),
-            VersionLine.Of(normalisedTarget).ToString(),
+            target.ToString(),
+            target.IsWholeLine,
+            target.Line.ToString(),
             blockers == 0,
             blockers,
+            results.Count(r => r.Verdict == Verdict.ManualInstall),
             results,
             unreachableRepositories.ToList(),
             Checklist,
             RuleNote);
     }
 
-    internal static PluginResult Evaluate(InstalledPlugin plugin, Version target, List<RepositoryPackage>? listings)
+    internal static PluginResult Evaluate(InstalledPlugin plugin, UpgradeTarget target, List<RepositoryPackage>? listings, int unreachableCount)
     {
+        PluginResult Result(Verdict verdict, bool blocker, string reason, string? compatible = null, PackageRelease? newest = null, IReadOnlyList<string>? repos = null)
+            => new(
+                plugin.Id, plugin.Name, plugin.Version, plugin.TargetAbi, plugin.Status,
+                verdict,
+                blocker && plugin.IsEnabled,
+                plugin.IsEnabled ? reason : reason + " (Disabled, so it does not block the upgrade.)",
+                compatible, newest?.Version, newest?.TargetAbi, newest?.Timestamp,
+                repos ?? Array.Empty<string>());
+
         if (plugin.IsBuiltIn)
         {
-            return new PluginResult(
-                plugin.Id, plugin.Name, plugin.Version, plugin.TargetAbi, plugin.Status,
-                Verdict.BuiltIn, "Ships with the Jellyfin server and upgrades with it.",
-                null, null, null, null, Array.Empty<string>());
+            return Result(Verdict.BuiltIn, false, "Ships with the Jellyfin server and upgrades with it.");
         }
 
         if (listings is null || listings.Count == 0)
         {
-            var reason = "Not listed in any configured repository (installed by hand, or its repository was removed). Cannot be checked.";
-            if (VersionParsing.TryParse(plugin.TargetAbi, out var abi)
-                && VersionLine.Of(abi) != VersionLine.Of(VersionParsing.Normalise(target)))
+            var reason = unreachableCount > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"Not listed in any repository that could be read ({unreachableCount} could not be read). Cannot be checked.")
+                : "Not listed in any configured repository (installed by hand, or its repository was removed). Cannot be checked.";
+
+            if (!plugin.HasManifestFile)
+            {
+                reason += " It was installed without a meta.json, so its target version is unknown.";
+            }
+            else if (VersionParsing.TryParseStrict(plugin.TargetAbi, out var abi) && VersionLine.Of(abi) != target.Line)
             {
                 reason += string.Create(
                     CultureInfo.InvariantCulture,
-                    $" It was built for {VersionLine.Of(abi)}, so it will almost certainly need a rebuild.");
+                    $" Its meta.json declares {VersionLine.Of(abi)}, not {target.Line}; it may need a rebuild.");
             }
 
-            return new PluginResult(
-                plugin.Id, plugin.Name, plugin.Version, plugin.TargetAbi, plugin.Status,
-                Verdict.Unknown, reason, null, null, null, null, Array.Empty<string>());
+            return Result(Verdict.Unknown, true, reason);
         }
 
-        var repositories = listings.Select(l => l.RepositoryName).Distinct().ToList();
+        var repositories = listings.Select(l => l.RepositoryName).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
+
+        // Releases with a usable version number, newest first. Ties (the same version number
+        // published for two lines) are broken by the highest targetAbi, so the order never
+        // depends on repository order.
         var releases = listings
             .SelectMany(l => l.Releases)
-            .Select(r => (Release: r, Number: VersionParsing.TryParse(r.Version, out var v) ? v : null))
+            .Select(r => (Release: r, Number: VersionParsing.TryParseStrict(r.Version, out var v) ? v : null, Abi: VersionParsing.TryParseStrict(r.TargetAbi, out var a) ? a : new Version(0, 0, 0, 0)))
             .Where(x => x.Number is not null)
             .OrderByDescending(x => x.Number)
+            .ThenByDescending(x => x.Abi)
             .ToList();
 
         var newest = releases.Count > 0 ? releases[0].Release : null;
-        var compatible = releases.FirstOrDefault(x => CompatibilityRule.IsCompatible(x.Release.TargetAbi, target)).Release;
+        var compatible = releases.FirstOrDefault(x => CompatibilityRule.IsBuiltFor(x.Release.TargetAbi, target));
 
-        if (compatible is not null)
+        if (compatible.Release is not null)
         {
-            return new PluginResult(
-                plugin.Id, plugin.Name, plugin.Version, plugin.TargetAbi, plugin.Status,
-                Verdict.Ready,
-                string.Create(CultureInfo.InvariantCulture, $"Release {compatible.Version} targets {compatible.TargetAbi}."),
-                compatible.Version, newest?.Version, newest?.TargetAbi, newest?.Timestamp, repositories);
+            // What Jellyfin's updater would pick on the new server: the highest version it would
+            // offer (targetAbi empty or <= server) that is newer than the installed version.
+            // It applies no line check, so it can pick an old-line build, or nothing at all.
+            VersionParsing.TryParseStrict(plugin.Version, out var installedVersion);
+            var updaterPick = plugin.AutoUpdate
+                ? releases.FirstOrDefault(x =>
+                    CompatibilityRule.ServerWouldOffer(x.Release.TargetAbi, target)
+                    && (installedVersion is null || x.Number > installedVersion)).Release
+                : null;
+
+            if (updaterPick is not null && CompatibilityRule.IsBuiltFor(updaterPick.TargetAbi, target))
+            {
+                return Result(
+                    Verdict.Ready,
+                    false,
+                    string.Create(CultureInfo.InvariantCulture, $"Release {updaterPick.Version} is declared for {VersionParsing.Display(updaterPick.TargetAbi)}; Jellyfin's updater should pick it after the upgrade."),
+                    updaterPick.Version, newest, repositories);
+            }
+
+            var why = !plugin.AutoUpdate
+                ? "auto-update is off for this plugin"
+                : updaterPick is null
+                    ? "it is not newer than the installed version, so the updater skips it"
+                    : string.Create(CultureInfo.InvariantCulture, $"the updater would pick {updaterPick.Version} (declared for {VersionParsing.Display(updaterPick.TargetAbi)}) instead");
+
+            return Result(
+                Verdict.ManualInstall,
+                false,
+                string.Create(CultureInfo.InvariantCulture, $"Release {compatible.Release.Version} is declared for {VersionParsing.Display(compatible.Release.TargetAbi)}, but {why}. Install {compatible.Release.Version} by hand after upgrading."),
+                compatible.Release.Version, newest, repositories);
         }
 
         var notYet = newest is null
             ? "Listed, but the repository gives no usable releases."
             : string.Create(
                 CultureInfo.InvariantCulture,
-                $"No release for {VersionLine.Of(VersionParsing.Normalise(target))} yet. Newest is {newest.Version} (targets {newest.TargetAbi ?? "nothing stated"}).");
+                $"No release is declared for {target.Line} yet. Newest is {newest.Version} (declared for {VersionParsing.Display(newest.TargetAbi)}). It may still load, but nothing confirms it.");
 
-        return new PluginResult(
-            plugin.Id, plugin.Name, plugin.Version, plugin.TargetAbi, plugin.Status,
-            Verdict.NotYet, notYet, null, newest?.Version, newest?.TargetAbi, newest?.Timestamp, repositories);
+        return Result(Verdict.NotYet, true, notYet, null, newest, repositories);
     }
 }

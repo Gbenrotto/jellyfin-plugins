@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.UpgradePreflight.Compatibility;
 using Jellyfin.Plugin.UpgradePreflight.Reporting;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
@@ -25,21 +26,36 @@ public class PreflightController : ControllerBase
         _reports = reports;
     }
 
-    /// <summary>Gets the last report, building one first if none exists.</summary>
+    /// <summary>Gets the report for the saved target (cached; rebuilt if the target or server version changed).</summary>
     [HttpGet("Report")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<ActionResult<PreflightReport>> GetReport(CancellationToken cancellationToken)
     {
-        var cached = await _reports.GetCachedAsync(cancellationToken).ConfigureAwait(false);
-        return cached ?? await _reports.RefreshAsync(_reports.ResolveTarget(null), cancellationToken).ConfigureAwait(false);
+        return await _reports.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Builds a fresh report. POST because it downloads repository manifests.</summary>
-    /// <param name="target">Version to check against, e.g. 12.4 or 13. Optional.</param>
+    /// <param name="target">Version to check: a line such as "13" or an exact version such as "12.4". Empty means the saved target.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     [HttpPost("Report/Refresh")]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<PreflightReport>> Refresh([FromQuery] string? target, CancellationToken cancellationToken)
     {
-        return await _reports.RefreshAsync(_reports.ResolveTarget(target), cancellationToken).ConfigureAwait(false);
+        UpgradeTarget resolved;
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            resolved = _reports.ConfiguredTarget();
+        }
+        else if (!UpgradeTarget.TryParse(target, out var parsed))
+        {
+            return BadRequest("Target must be a Jellyfin version line such as 13 or 10.11, or an exact version such as 12.4.");
+        }
+        else
+        {
+            resolved = parsed;
+        }
+
+        return await _reports.BuildAsync(resolved, cancellationToken).ConfigureAwait(false);
     }
 }

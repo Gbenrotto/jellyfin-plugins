@@ -2,7 +2,7 @@
 
 Before you upgrade Jellyfin, see which of your installed plugins have a build for the version you are moving to.
 
-> **Status:** early (0.1). Tested on Jellyfin 10.11.11 and 12.4 in containers.
+> **Status:** early (0.2). Tested on Jellyfin 10.11.11 and 12.4 in containers.
 
 ## Built with an AI assistant
 
@@ -10,30 +10,35 @@ This plugin was developed primarily with an LLM (Anthropic's Claude), under the 
 
 ## What it does
 
-You choose a target version (for example `12.4` or `13`). For every installed plugin the report gives one verdict:
+You choose a target: a version line such as `13` (meaning the newest 13.x) or an exact version such as `12.4`. Left empty, it checks the next line after your server. For every installed plugin the report gives one verdict:
 
-| Verdict | Meaning |
-| --- | --- |
-| Ready | A configured repository lists a release built for the target's line. |
-| Not yet | The plugin is listed, but no release targets that line yet. The newest release and its date are shown. |
-| Unknown | No configured repository lists it (usually installed by hand), so it cannot be checked. Counts as a blocker. |
-| Built in | Ships inside the server (TMDb, OMDb and so on) and upgrades with it. |
+| Verdict | Meaning | Blocks the upgrade? |
+| --- | --- | --- |
+| Ready | A repository lists a release declared for the target's line, and Jellyfin's updater will pick it after the upgrade. | No |
+| Install by hand | A release for the target's line exists, but Jellyfin's updater will not install it by itself (for example, the same version number is published for both lines). Install it by hand after upgrading. | No |
+| Not yet | Listed, but no release is declared for the target's line. It may still load; nothing confirms it. | Yes |
+| Unknown | Not listed in any repository that could be read (usually installed by hand). | Yes |
+| Built in | Ships inside the server (TMDb, OMDb and so on) and upgrades with it. | No |
+
+Disabled plugins are reported but never block. Upgrade Preflight does not report on itself.
 
 It then says whether the upgrade is clear or blocked, names the blocking plugins, and lists what to back up first.
 
 You get the report three ways:
 
 - **Dashboard page:** Dashboard > Plugins > Upgrade Preflight.
-- **API (admin only):** `GET /UpgradePreflight/Report` returns the last report; `POST /UpgradePreflight/Report/Refresh?target=12.4` builds a new one.
-- **Scheduled task:** "Upgrade preflight check", weekly by default, keeps the report current.
+- **API (admin only):** `GET /UpgradePreflight/Report` returns the report for the saved target (rebuilt automatically if the target, the server version or the installed plugins changed). `POST /UpgradePreflight/Report/Refresh?target=12.4` builds a fresh one; a target that is not a Jellyfin version returns 400. Checks for a target other than the saved one are not cached.
+- **Scheduled task:** "Upgrade preflight check", weekly by default, refreshes the report for the saved target.
 
 ## How it decides
 
 Jellyfin loads a plugin when the server's version is at least the plugin's `targetAbi`. It sets no upper limit, so a build for an older line passes that check and then fails to load. Upgrade Preflight adds the missing limit:
 
-> A release counts as **Ready** for target T when its `targetAbi` is on T's line and no newer than T.
+> A release is **declared for** target T when its `targetAbi` is on T's line and no newer than T.
 
-A line is the major version from 12 onward (12.x, 13.x) and major.minor before that (10.10.x, 10.11.x). This is a rule of thumb that matches how Jellyfin has broken plugins so far. **Ready means the author built for that line. It does not prove the plugin works.** Always back up before a major upgrade.
+A line is the major version from 12 onward (12.x, 13.x) and major.minor before that (10.10.x, 10.11.x). Upgrade Preflight then imitates Jellyfin's updater on the new server (highest version it would offer that is newer than the one installed, with no line check) to decide between **Ready** and **Install by hand**.
+
+This is a rule of thumb. A build for an older line can still load on a newer server: Upgrade Preflight's own 10.11 build ran on 12.4 in testing. So **Not yet** means "unverified", not "will break", and **Ready** means the author built for that line, not that the plugin works. Always back up before a major upgrade.
 
 ## What it does not do
 
@@ -46,26 +51,31 @@ A line is the major version from 12 onward (12.x, 13.x) and major.minor before t
 
 - Reads: installed plugins, your configured plugin repositories, the server version.
 - Network: downloads the manifests of **the repositories you have already configured**, using Jellyfin's own downloader. No other outbound calls.
-- Writes: its own settings, and one cached report file (`last-report.json`) in its data folder.
+- Writes: its own settings, and one cached report file (`last-report.json`) in its data folder (`plugins/Jellyfin.Plugin.UpgradePreflight/`).
+- Each repository gets 30 seconds. One that times out, or that Jellyfin cannot parse, is named as unreadable and the rest of the report still runs.
+- Auto-update is off in its own package: a new version installs only when you choose.
 
 ## Known limits
 
-- Plugins installed by hand are always **Unknown**. If their `meta.json` says they were built for an older line, the report says a rebuild will almost certainly be needed.
-- A repository that cannot be reached is named in the summary. Plugins that only it lists show as Unknown.
+- Plugins installed by hand are always **Unknown**. If their `meta.json` declares a different line, the report says so; if they were installed without one, it says their target is unknown.
+- A repository that cannot be read is named in the summary. Plugins that only it lists show as Unknown.
+- The report does not know what a repository will publish later; re-run it before you upgrade.
 - If Jellyfin ever breaks plugin compatibility inside a line, the rule will be wrong until it is updated.
 
 ## Install
 
 Add the repository URL under Dashboard > Plugins > Repositories, then install Upgrade Preflight from the catalogue. *(Repository URL to come with the first public release.)*
 
-Builds: `10.11.x` (targetAbi 10.11.0.0, .NET 9) and `12.x` (targetAbi 12.0.0.0, .NET 10). Jellyfin offers the right one automatically.
+Builds: `10.11.x` (version `x.y.z.0`, targetAbi 10.11.0.0, .NET 9) and `12.x` (version `x.y.z.1`, targetAbi 12.0.0.0, .NET 10). On 10.11 the catalogue offers only the 10.11 build. On 12.x it lists both; pick the higher (`.1`) version.
+
+Installed from the catalogue, the plugin's folder is `plugins/Upgrade Preflight_<version>/`. Installed by hand, use any folder name, e.g. `plugins/UpgradePreflight_<version>/`.
 
 ## Build from source
 
 ```bash
 dotnet build src/Jellyfin.Plugin.UpgradePreflight -c Release   # both builds
-dotnet test tests/Jellyfin.Plugin.UpgradePreflight.Tests
-scripts/package.sh 0.1.0                                         # zips + manifest entries with MD5s
+dotnet test tests/Jellyfin.Plugin.UpgradePreflight.Tests          # runs on both .NET 9 and .NET 10
+scripts/package.sh 0.2.0                                         # reproducible zips + manifest entries with MD5s
 ```
 
 ## Reporting problems

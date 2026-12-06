@@ -13,7 +13,7 @@
 
             <form id="UpgradePreflightForm">
                 <div class="inputContainer">
-                    <input is="emby-input" type="text" id="TargetVersion" label="Target version (e.g. 12.4 or 13). Leave empty for the next major version." />
+                    <input is="emby-input" type="text" id="TargetVersion" label="Target: a version line such as 13 (newest 13.x), or an exact version such as 12.4. Leave empty for the next line." />
                 </div>
                 <button is="emby-button" type="submit" class="raised button-submit block emby-button">
                     <span>Save and check now</span>
@@ -42,7 +42,8 @@
         (function () {
             var pluginId = '6d744501-06c0-4785-b469-f6bd4fb4781d';
             var page = document.querySelector('#UpgradePreflightPage');
-            var labels = { Ready: 'Ready', NotYet: 'Not yet', Unknown: 'Unknown', BuiltIn: 'Built in' };
+            var labels = { Ready: 'Ready', ManualInstall: 'Install by hand', NotYet: 'Not yet', Unknown: 'Unknown', BuiltIn: 'Built in' };
+            var colours = { Ready: '#4caf50', BuiltIn: '#4caf50', ManualInstall: '#fdd835', NotYet: '#e53935', Unknown: '#fb8c00' };
 
             // All report text comes from third-party manifests, so it is only ever set
             // with textContent, never as HTML.
@@ -55,17 +56,14 @@
                 return td;
             }
 
-            function verdictName(v) {
-                // System.Text.Json writes enums as numbers by default.
-                var names = ['Ready', 'NotYet', 'Unknown', 'BuiltIn'];
-                return typeof v === 'number' ? names[v] : v;
-            }
 
             function render(report) {
                 var summary = page.querySelector('#upSummary');
+                var target = report.TargetIsWholeLine ? report.TargetLine : report.Target;
                 summary.textContent = (report.SafeToUpgrade
-                    ? 'No blocking plugins for ' + report.TargetVersion + ' (' + report.TargetLine + ').'
-                    : report.BlockerCount + ' plugin(s) block a safe upgrade to ' + report.TargetVersion + ' (' + report.TargetLine + ').')
+                    ? 'No blocking plugins for ' + target + '.'
+                    : report.BlockerCount + ' plugin(s) block a safe upgrade to ' + target + '.')
+                    + (report.ManualInstallCount ? ' ' + report.ManualInstallCount + ' need installing by hand after the upgrade.' : '')
                     + ' Server is ' + report.ServerVersion + '. Checked ' + new Date(report.GeneratedUtc).toLocaleString() + '.';
                 if (report.UnreachableRepositories && report.UnreachableRepositories.length) {
                     summary.textContent += ' Could not read: ' + report.UnreachableRepositories.join(', ') + '.';
@@ -77,10 +75,10 @@
                     var tr = document.createElement('tr');
                     cell(tr, p.Name);
                     cell(tr, p.InstalledVersion);
-                    var v = verdictName(p.Verdict);
+                    var v = p.Verdict;
                     var vc = cell(tr, labels[v] || v);
                     vc.style.fontWeight = 'bold';
-                    vc.style.color = (v === 'Ready' || v === 'BuiltIn') ? '#4caf50' : (v === 'NotYet' ? '#e53935' : '#fb8c00');
+                    vc.style.color = colours[v] || 'inherit';
                     cell(tr, p.Reason);
                     body.appendChild(tr);
                 });
@@ -95,9 +93,9 @@
                 page.querySelector('#upRule').textContent = report.RuleNote;
             }
 
-            function fail(err) {
+            function fail(err, message) {
                 Dashboard.hideLoadingMsg();
-                page.querySelector('#upSummary').textContent = 'Could not load the report. Check the server log for "Upgrade Preflight".';
+                page.querySelector('#upSummary').textContent = message || 'Could not load the report. Check the server log for "Upgrade Preflight".';
                 console.error(err);
             }
 
@@ -116,7 +114,13 @@
                 e.preventDefault();
                 Dashboard.showLoadingMsg();
                 var target = page.querySelector('#TargetVersion').value.trim();
-                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                var previous = null;
+                var config = null;
+                // Save the setting first so the new report is the cached one; if the server
+                // rejects the target, put the old setting back.
+                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    config = c;
+                    previous = c.TargetVersion || '';
                     config.TargetVersion = target;
                     return ApiClient.updatePluginConfiguration(pluginId, config);
                 }).then(function () {
@@ -125,7 +129,15 @@
                 }).then(function (report) {
                     render(report);
                     Dashboard.hideLoadingMsg();
-                }).catch(fail);
+                }).catch(function (err) {
+                    var bad = err && err.status === 400;
+                    if (config !== null && previous !== null) {
+                        config.TargetVersion = previous;
+                        page.querySelector('#TargetVersion').value = previous;
+                        ApiClient.updatePluginConfiguration(pluginId, config);
+                    }
+                    fail(err, bad ? 'That target is not a Jellyfin version. Use a line such as 13 or an exact version such as 12.4.' : null);
+                });
                 return false;
             });
         })();

@@ -6,8 +6,8 @@ namespace Jellyfin.Plugin.UpgradePreflight.Configuration;
 public class PluginConfiguration : BasePluginConfiguration
 {
     /// <summary>
-    /// Gets or sets the version to check against, e.g. "12.4" or "13".
-    /// Empty means "the next major line after this server".
+    /// Gets or sets the version to check against: a line such as "13" (the newest 13.x)
+    /// or an exact version such as "12.4". Empty means the next line after this server.
     /// </summary>
     public string TargetVersion { get; set; } = string.Empty;
 }

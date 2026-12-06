@@ -6,27 +6,48 @@ namespace Jellyfin.Plugin.UpgradePreflight.Tests;
 
 public class CompatibilityRuleTests
 {
+    private static UpgradeTarget T(string text)
+    {
+        Assert.True(UpgradeTarget.TryParse(text, out var t));
+        return t;
+    }
+
     [Theory]
-    // Same line, at or below the target: expected to load.
+    // Exact target: same line and no newer than the target.
     [InlineData("12.0.0.0", "12.4", true)]
     [InlineData("12.4.0.0", "12.4", true)]
-    [InlineData("10.11.0.0", "10.11.11", true)]
-    [InlineData("13.0.0.0", "13", true)]
-    // Newer than the target: the server itself refuses it.
-    [InlineData("12.5.0.0", "12.4", false)]
-    [InlineData("13.1.0.0", "13", false)]
-    // Older line: passes the server's floor check but breaks on load.
-    [InlineData("10.11.0.0", "12.4", false)]
-    [InlineData("12.4.0.0", "13", false)]
+    [InlineData("12.0", "12.4", true)]          // two-part targetAbi, as real manifests use
+    [InlineData("10.11.11", "10.11.11", true)]  // three-part
+    [InlineData("12.5.0.0", "12.4", false)]     // newer than target: the server refuses it
+    [InlineData("12.4.0.0", "12.2", false)]
+    [InlineData("10.11.0.0", "12.4", false)]    // older line: declared for something else
     [InlineData("10.10.0.0", "10.11.11", false)]
-    // Nothing usable: never claim compatibility.
+    // Whole-line target: anything declared for the line counts.
+    [InlineData("12.4.0.0", "12", true)]
+    [InlineData("13.0.0.0", "13", true)]
+    [InlineData("13.2.0.0", "13.x", true)]
+    [InlineData("12.4.0.0", "13", false)]
+    [InlineData("10.11.0.0", "10.11", true)]
+    // Nothing usable: never claim a line. "12" and "v12.0" are unparseable to Jellyfin too.
     [InlineData(null, "12.4", false)]
     [InlineData("", "12.4", false)]
+    [InlineData("12", "12", false)]
+    [InlineData("v12.0", "12", false)]
     [InlineData("not-a-version", "12.4", false)]
-    public void IsCompatible(string? targetAbi, string target, bool expected)
+    public void IsBuiltFor(string? targetAbi, string target, bool expected)
     {
-        Assert.True(VersionParsing.TryParse(target, out var t));
-        Assert.Equal(expected, CompatibilityRule.IsCompatible(targetAbi, t));
+        Assert.Equal(expected, CompatibilityRule.IsBuiltFor(targetAbi, T(target)));
+    }
+
+    [Theory]
+    [InlineData(null, true)]            // empty targetAbi: the server offers it everywhere
+    [InlineData("", true)]
+    [InlineData("10.11.0.0", true)]     // older line: no ceiling in the server's filter
+    [InlineData("12.4.0.0", true)]
+    [InlineData("12.5.0.0", false)]
+    public void ServerWouldOfferOn124(string? targetAbi, bool expected)
+    {
+        Assert.Equal(expected, CompatibilityRule.ServerWouldOffer(targetAbi, T("12.4")));
     }
 
     [Theory]
@@ -42,21 +63,43 @@ public class CompatibilityRuleTests
     }
 
     [Theory]
-    [InlineData("13", "13.0.0.0")]
-    [InlineData("12.4", "12.4.0.0")]
-    [InlineData(" v12.4.1 ", "12.4.1.0")]
-    public void ParsingPadsToFourParts(string text, string expected)
+    [InlineData("13", true, "13.x")]
+    [InlineData("13.x", true, "13.x")]
+    [InlineData("v12", true, "12.x")]
+    [InlineData("10.11", true, "10.11.x")]
+    [InlineData("12.4", false, "12.4.0.0")]
+    [InlineData(" 12.4.1 ", false, "12.4.1.0")]
+    [InlineData("10.11.11", false, "10.11.11.0")]
+    public void TargetParsing(string text, bool wholeLine, string shown)
     {
-        Assert.True(VersionParsing.TryParse(text, out var v));
-        Assert.Equal(Version.Parse(expected), v);
+        var t = T(text);
+        Assert.Equal(wholeLine, t.IsWholeLine);
+        Assert.Equal(shown, t.ToString());
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("twelve")]
-    public void ParsingRejectsJunk(string? text)
+    [InlineData("12.4.1.2.3")]
+    [InlineData("99999999999")]
+    [InlineData("11")]
+    [InlineData("10")]
+    [InlineData("9.0")]
+    [InlineData("-12")]
+    [InlineData("12.-1")]
+    [InlineData("../../etc")]
+    public void TargetParsingRejectsJunk(string? text)
     {
-        Assert.False(VersionParsing.TryParse(text, out _));
+        Assert.False(UpgradeTarget.TryParse(text, out _));
+    }
+
+    [Theory]
+    [InlineData("10.11.11.0", "12.x")]
+    [InlineData("10.10.7.0", "12.x")]
+    [InlineData("12.4.0.0", "13.x")]
+    public void NextLine(string server, string expected)
+    {
+        Assert.Equal(expected, UpgradeTarget.NextLineAfter(Version.Parse(server)).ToString());
     }
 }

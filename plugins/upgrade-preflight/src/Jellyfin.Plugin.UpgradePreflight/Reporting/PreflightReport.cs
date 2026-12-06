@@ -3,19 +3,22 @@ using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.UpgradePreflight.Reporting;
 
-/// <summary>The verdict for one installed plugin.</summary>
+/// <summary>The verdict for one installed plugin. Values are serialised by name, so order does not matter.</summary>
 public enum Verdict
 {
-    /// <summary>A repository lists a release built for the target line.</summary>
+    /// <summary>A release is declared for the target line, and Jellyfin's updater will pick it after the upgrade.</summary>
     Ready,
 
-    /// <summary>A repository lists the plugin, but no release is built for the target line yet.</summary>
+    /// <summary>A release is declared for the target line, but Jellyfin will not install it by itself: install it by hand after upgrading.</summary>
+    ManualInstall,
+
+    /// <summary>Listed in a repository, but no release is declared for the target line. It may still load; nothing confirms it.</summary>
     NotYet,
 
-    /// <summary>No configured repository lists the plugin, so nothing can be checked.</summary>
+    /// <summary>Not listed in any repository that could be read, so nothing can be checked.</summary>
     Unknown,
 
-    /// <summary>Shipped inside the server, so it upgrades with the server. Never a blocker.</summary>
+    /// <summary>Shipped inside the server, so it upgrades with the server.</summary>
     BuiltIn
 }
 
@@ -27,6 +30,7 @@ public sealed record PluginResult(
     string? InstalledTargetAbi,
     string Status,
     Verdict Verdict,
+    bool IsBlocker,
     string Reason,
     string? CompatibleVersion,
     string? NewestVersion,
@@ -38,11 +42,14 @@ public sealed record PluginResult(
 public sealed record PreflightReport(
     DateTime GeneratedUtc,
     string ServerVersion,
-    string TargetVersion,
+    string Target,
+    bool TargetIsWholeLine,
     string TargetLine,
     bool SafeToUpgrade,
     int BlockerCount,
+    int ManualInstallCount,
     IReadOnlyList<PluginResult> Plugins,
     IReadOnlyList<string> UnreachableRepositories,
     IReadOnlyList<string> BackupChecklist,
-    string RuleNote);
+    string RuleNote,
+    string PluginsFingerprint = "");
