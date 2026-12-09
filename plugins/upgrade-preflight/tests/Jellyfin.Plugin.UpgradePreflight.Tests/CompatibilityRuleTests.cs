@@ -67,6 +67,7 @@ public class CompatibilityRuleTests
     [InlineData("13", true, "13.x")]
     [InlineData("13.x", true, "13.x")]
     [InlineData("v12", true, "12.x")]
+    [InlineData("V12.4", false, "12.4")]
     [InlineData("10.11", true, "10.11.x")]
     [InlineData("12.4", false, "12.4")]
     [InlineData(" 12.4.1 ", false, "12.4.1")]
@@ -90,6 +91,9 @@ public class CompatibilityRuleTests
     [InlineData("-12")]
     [InlineData("12.-1")]
     [InlineData("../../etc")]
+    [InlineData("10.12")]
+    [InlineData("10.99.1")]
+    [InlineData("vv12")]
     public void TargetParsingRejectsJunk(string? text)
     {
         Assert.False(UpgradeTarget.TryParse(text, out _));

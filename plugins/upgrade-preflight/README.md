@@ -2,7 +2,7 @@
 
 Before you upgrade Jellyfin, see which of your installed plugins have a build for the version you are moving to.
 
-> **Status:** early (0.3.1). Supports Jellyfin 10.11.x and 12.x. Load-tested in containers on 10.11.0, 10.11.6, 10.11.11, 12.0, 12.1, 12.2, 12.3 and 12.4 (official image) and 12.4 (linuxserver image). Jellyfin 10.10 and older are not supported: the server refuses to load the plugin.
+> **Status:** early (0.3.2). Supports Jellyfin 10.11.x and 12.x. Load-tested in containers on 10.11.0, 10.11.6, 10.11.11, 12.0, 12.1, 12.2, 12.3 and 12.4 (official image) and 12.4 (linuxserver image). Jellyfin 10.10 and older are not supported: the server refuses to load the plugin.
 
 ## Built with an AI assistant
 
@@ -85,7 +85,7 @@ Installed from the catalogue, the plugin's folder is `plugins/Upgrade Preflight_
 ```bash
 dotnet build src/Jellyfin.Plugin.UpgradePreflight -c Release   # both builds
 dotnet test tests/Jellyfin.Plugin.UpgradePreflight.Tests          # runs on both .NET 9 and .NET 10
-scripts/package.sh 0.3.1                                         # reproducible zips + manifest entries with MD5s
+scripts/package.sh 0.3.2                                         # reproducible zips + manifest entries with MD5s
 ```
 
 ## Reporting problems

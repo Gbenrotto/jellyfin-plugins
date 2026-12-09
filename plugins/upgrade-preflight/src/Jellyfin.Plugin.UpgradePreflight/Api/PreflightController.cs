@@ -49,11 +49,11 @@ public class PreflightController : ControllerBase
         }
         else if (!UpgradeTarget.TryParse(target, out var parsed))
         {
-            return BadRequest("Target must be a Jellyfin version line such as 13 or 10.11, or an exact version such as 12.4.");
+            return Problem(detail: "Target must be a Jellyfin version line such as 13 or 10.11, or an exact version such as 12.4.", statusCode: StatusCodes.Status400BadRequest);
         }
         else if (_reports.CheckTarget(parsed) is { } problem)
         {
-            return BadRequest(problem);
+            return Problem(detail: problem, statusCode: StatusCodes.Status400BadRequest);
         }
         else
         {

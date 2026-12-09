@@ -27,7 +27,12 @@ public sealed record UpgradeTarget(VersionLine Line, Version? Exact)
             return false;
         }
 
-        var t = text.Trim().TrimStart('v', 'V');
+        var t = text.Trim();
+        if (t.StartsWith('v') || t.StartsWith('V'))
+        {
+            t = t[1..];
+        }
+
         if (t.EndsWith(".x", StringComparison.OrdinalIgnoreCase))
         {
             t = t[..^2];
@@ -51,8 +56,9 @@ public sealed record UpgradeTarget(VersionLine Line, Version? Exact)
         var major = n[0];
         if (major == 10)
         {
-            // Old numbering: the line is 10.minor, so "10" alone names nothing.
-            if (parts.Length == 1)
+            // Old numbering: the line is 10.minor, so "10" alone names nothing,
+            // and 10.11 was the last line before 12.
+            if (parts.Length == 1 || n[1] > 11)
             {
                 return false;
             }

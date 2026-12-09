@@ -144,7 +144,15 @@
 
             function errorText(err) {
                 if (err && err.status === 400 && typeof err.text === 'function') {
-                    return err.text();
+                    // The server answers 400 with a ProblemDetails object; show its detail text.
+                    return err.text().then(function (body) {
+                        try {
+                            var parsed = JSON.parse(body);
+                            return (parsed && parsed.detail) || (typeof parsed === 'string' ? parsed : body);
+                        } catch (e) {
+                            return body;
+                        }
+                    });
                 }
                 return Promise.resolve('Could not load the report. Check the server log for "Upgrade Preflight".');
             }
@@ -161,7 +169,11 @@
                         render(report);
                     }
                 }).catch(function (err) {
-                    return errorText(err).then(showError);
+                    return errorText(err).then(function (text) {
+                        if (mine === requestNumber) {
+                            showError(text);
+                        }
+                    });
                 }).then(function () {
                     if (mine === requestNumber) {
                         setBusy(false);
@@ -176,15 +188,24 @@
                 showError('');
                 setBusy(true);
 
-                // Check the target first (the server validates it); save it only if it works.
+                function saveTarget() {
+                    return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        config.TargetVersion = target;
+                        return ApiClient.updatePluginConfiguration(pluginId, config);
+                    });
+                }
+
+                // A typed target is checked first (the server validates it) and saved only if it
+                // works. An empty box means "the next line": save that first, because a refresh
+                // with no target uses the saved one.
                 var url = ApiClient.getUrl('UpgradePreflight/Report/Refresh', target ? { target: target } : {});
                 var report = null;
-                ApiClient.ajax({ type: 'POST', url: url, dataType: 'json' }).then(function (r) {
+                var first = target ? Promise.resolve() : saveTarget();
+                first.then(function () {
+                    return ApiClient.ajax({ type: 'POST', url: url, dataType: 'json' });
+                }).then(function (r) {
                     report = r;
-                    return ApiClient.getPluginConfiguration(pluginId);
-                }).then(function (config) {
-                    config.TargetVersion = target;
-                    return ApiClient.updatePluginConfiguration(pluginId, config);
+                    return target ? saveTarget() : null;
                 }).then(function () {
                     if (mine === requestNumber) {
                         render(report);
@@ -192,7 +213,9 @@
                 }).catch(function (err) {
                     // Keep what the admin typed, so they can correct it.
                     return errorText(err).then(function (text) {
-                        showError(text + ' Nothing was saved; the table below is the previous report.');
+                        if (mine === requestNumber) {
+                            showError(text + (target ? ' Nothing was saved; the table below is the previous report.' : ''));
+                        }
                     });
                 }).then(function () {
                     if (mine === requestNumber) {

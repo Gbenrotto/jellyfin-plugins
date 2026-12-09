@@ -2,7 +2,7 @@
 # Builds both plugin variants and writes one zip per Jellyfin line into artifacts/,
 # plus manifest-entries.json with each zip's MD5 (Jellyfin checks this on install).
 # Reproducible: the same commit and SOURCE_DATE_EPOCH give byte-identical zips.
-# Usage: scripts/package.sh 0.2.0
+# Usage: scripts/package.sh 0.3.2
 set -euo pipefail
 VERSION="${1:?usage: package.sh <major.minor.patch>}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must be major.minor.patch" >&2; exit 1; }

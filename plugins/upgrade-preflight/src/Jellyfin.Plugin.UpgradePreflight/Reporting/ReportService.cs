@@ -126,18 +126,19 @@ public class ReportService
 
             var installed = _pluginManager.Plugins
                 .Where(p => p.Id != Self.Id) // Do not report on ourselves.
-                .Where(p => p.Manifest.Status is not (PluginStatus.Deleted or PluginStatus.Superseded))
-                .Select(p => new InstalledPlugin(
-                    p.Id,
-                    p.Name,
-                    p.Version.ToString(),
-                    p.Manifest.TargetAbi,
-                    DescribeStatus(p),
-                    IsEnabled: p.Manifest.Status != PluginStatus.Disabled,
-                    IsBuiltIn: IsBuiltIn(p.Path),
-                    HasManifestFile: p.Manifest.Timestamp != default,
-                    AutoUpdate: EffectiveAutoUpdate(p),
-                    IsLoaded: p.IsEnabledAndSupported && p.Instance is not null))
+                .Select(p => (Plugin: p, State: EffectiveState(p)))
+                .Where(x => x.State.Status is not (PluginStatus.Deleted or PluginStatus.Superseded))
+                .Select(x => new InstalledPlugin(
+                    x.Plugin.Id,
+                    x.Plugin.Name,
+                    x.Plugin.Version.ToString(),
+                    x.Plugin.Manifest.TargetAbi,
+                    DescribeStatus(x.Plugin, x.State.Status),
+                    IsEnabled: x.State.Status != PluginStatus.Disabled,
+                    IsBuiltIn: IsBuiltIn(x.Plugin.Path),
+                    HasManifestFile: x.Plugin.Manifest.Timestamp != default,
+                    AutoUpdate: x.State.AutoUpdate,
+                    IsLoaded: x.Plugin.IsEnabledAndSupported && x.Plugin.Instance is not null))
                 .ToList();
 
             var (packages, unreachable) = await ReadRepositoriesAsync(cancellationToken).ConfigureAwait(false);
@@ -225,6 +226,8 @@ public class ReportService
             var listed = await _installationManager.GetPackages(name, url, false, timeout.Token).ConfigureAwait(false);
             if (listed.Length == 0)
             {
+                // Jellyfin logs the cause itself; name the repository so the two can be matched.
+                _logger.LogWarning("Upgrade Preflight: repository {Repository} ({Url}) returned no plugins (unreachable, not found or not a manifest)", name, url);
                 return (name, null);
             }
 
@@ -248,13 +251,15 @@ public class ReportService
     }
 
     /// <summary>
-    /// What a cached report depends on: target, server version, installed plugins and the
-    /// repository list. If any of them changes, the cached report is rebuilt.
+    /// What a cached report depends on: target, server version, installed plugins (with their
+    /// effective status and auto-update setting) and the repository list. If any of them
+    /// changes, the cached report is rebuilt.
     /// </summary>
     private string CacheKey(UpgradeTarget target)
     {
         var plugins = _pluginManager.Plugins
-            .Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Id:N}:{p.Version}:{p.Manifest.Status}"))
+            .Select(p => (Plugin: p, State: EffectiveState(p)))
+            .Select(x => string.Create(CultureInfo.InvariantCulture, $"{x.Plugin.Id:N}:{x.Plugin.Version}:{x.Plugin.Manifest.Status}:{x.State.Status}:{x.State.AutoUpdate}"))
             .OrderBy(s => s, StringComparer.Ordinal);
         var repos = _config.Configuration.PluginRepositories
             .Where(r => r.Enabled)
@@ -262,57 +267,27 @@ public class ReportService
         return string.Join('|', target.ToString(), _appHost.ApplicationVersion.ToString(), string.Join(';', plugins), string.Join(';', repos));
     }
 
-    /// <summary>
-    /// Jellyfin sets AutoUpdate to false in memory (not on disk) for a plugin whose
-    /// update is waiting for a restart (PluginManager.ProcessAlternative). After the
-    /// restart the value from meta.json applies again, so read that instead.
-    /// </summary>
-    private static bool EffectiveAutoUpdate(LocalPlugin p)
-    {
-        if (p.Manifest.Status != PluginStatus.Restart)
+    /// <summary>The plugin's status and auto-update setting after the next restart (see <see cref="PluginState"/>).</summary>
+    private static (PluginStatus Status, bool AutoUpdate) EffectiveState(LocalPlugin p) =>
+        PluginState.Effective(p.Manifest.Status, p.Manifest.AutoUpdate, () =>
         {
-            return p.Manifest.AutoUpdate;
-        }
-
-        try
-        {
-            return ReadAutoUpdate(File.ReadAllText(Path.Combine(p.Path, "meta.json")));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// Reads "autoUpdate" from meta.json text. Missing or unreadable means true,
-    /// matching Jellyfin's default for a freshly installed package.
-    /// </summary>
-    internal static bool ReadAutoUpdate(string metaJson)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(metaJson);
-            foreach (var prop in doc.RootElement.EnumerateObject())
+            try
             {
-                if (string.Equals(prop.Name, "autoUpdate", StringComparison.OrdinalIgnoreCase))
-                {
-                    return prop.Value.ValueKind != JsonValueKind.False;
-                }
+                return File.ReadAllText(Path.Combine(p.Path, "meta.json"));
             }
-        }
-        catch (JsonException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return null;
+            }
+        });
 
-        return true;
-    }
-
-    private static string DescribeStatus(LocalPlugin p)
+    private static string DescribeStatus(LocalPlugin p, PluginStatus effective)
     {
+        if (p.Manifest.Status == PluginStatus.Restart)
+        {
+            return effective + " (restart pending)";
+        }
+
         // Manifest.Status can say Active for a plugin the server refused to load
         // (targetAbi newer than the server); IsEnabledAndSupported reflects what happened.
         if (p.Manifest.Status == PluginStatus.Active && !p.IsEnabledAndSupported)
