@@ -36,7 +36,7 @@ for k, c in case_set.items():
     d = os.path.join(cfg, 'plugins', f'{k}_{iv}')
     os.makedirs(d)
     shutil.copy(os.path.join(dlls, k, f'{iv}-abi{ia}', f'{k}.dll'), d)
-    json.dump(meta(c['guid'], k, c['desc'], iv, ia, status=c.get('status', 'Active'), autoUpdate=c.get('autoupdate', True), imagePath=''),
+    json.dump(meta(c['guid'], c.get('instname', k), c['desc'], iv, ia, status=c.get('status', 'Active'), autoUpdate=c.get('autoupdate', True), imagePath=''),
               open(os.path.join(d, 'meta.json'), 'w'), indent=1)
     for repo, releases in c['repos'].items():
         versions = []

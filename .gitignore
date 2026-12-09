@@ -6,3 +6,4 @@ artifacts/
 .idea/
 *.user
 .claude/
+__pycache__/

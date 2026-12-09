@@ -34,7 +34,9 @@ CASES = {
 
 # A disabled plugin runs alone: with other plugins present, 10.11.11 may delete its folder at startup.
 DISABLED = {
-    'C08': dict(desc='disabled plugin', inst=('1.0.0.0', '10.11.0.0'), status='Disabled', repos={A: [('2.0.0.0', '12.0.0.0')]}, expect='ManualInstall'),
+    # Jellyfin 10.11 (PluginManager.DiscoverPlugins) deletes a Disabled plugin's folder at startup
+    # when an enabled plugin's NAME sorts after it, so this one is named to sort last.
+    'C08': dict(desc='disabled plugin', instname='Zulu disabled C08', inst=('1.0.0.0', '10.11.0.0'), status='Disabled', repos={A: [('2.0.0.0', '12.0.0.0')]}, expect='ManualInstall'),
 }
 
 # One unreadable targetAbi makes the whole "Update Plugins" task fail on 12.4.
