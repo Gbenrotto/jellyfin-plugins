@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.UpgradePreflight.Compatibility;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Common.Updates;
 using MediaBrowser.Controller;
@@ -23,7 +25,9 @@ namespace Jellyfin.Plugin.UpgradePreflight.Reporting;
 /// </summary>
 /// <remarks>
 /// Reads only. The only network traffic is the server's own manifest download
-/// (IInstallationManager.GetPackages) for the repositories the admin has configured.
+/// (IInstallationManager.GetPackages) for the repositories the admin has configured, plus,
+/// when the server reports a repository as empty, one more read of that same URL with the
+/// server's own HTTP client, to tell an empty catalogue from one that could not be read.
 /// We pass filterIncompatible: false so releases for newer lines are kept; the server's
 /// normal catalogue view hides them.
 ///
@@ -34,6 +38,9 @@ namespace Jellyfin.Plugin.UpgradePreflight.Reporting;
 /// </remarks>
 public class ReportService
 {
+    /// <summary>The most of a reportedly empty manifest that is read to check it really is empty.</summary>
+    private const int EmptyCheckLimit = 64 * 1024;
+
     /// <summary>How long one repository may take. Repositories are read in parallel.</summary>
     private static readonly TimeSpan RepositoryTimeout = TimeSpan.FromSeconds(30);
 
@@ -48,6 +55,7 @@ public class ReportService
     private readonly IServerConfigurationManager _config;
     private readonly IPluginManager _pluginManager;
     private readonly IInstallationManager _installationManager;
+    private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<ReportService> _logger;
 
     // Only one report is built at a time. Reads of the cached copy never wait for this.
@@ -61,6 +69,7 @@ public class ReportService
         IServerConfigurationManager config,
         IPluginManager pluginManager,
         IInstallationManager installationManager,
+        IHttpClientFactory httpClientFactory,
         ILogger<ReportService> logger)
     {
         _appHost = appHost;
@@ -68,6 +77,7 @@ public class ReportService
         _config = config;
         _pluginManager = pluginManager;
         _installationManager = installationManager;
+        _httpClientFactory = httpClientFactory;
         _logger = logger;
     }
 
@@ -226,6 +236,12 @@ public class ReportService
             var listed = await _installationManager.GetPackages(name, url, false, timeout.Token).ConfigureAwait(false);
             if (listed.Length == 0)
             {
+                if (await IsEmptyManifestAsync(url, timeout.Token).ConfigureAwait(false))
+                {
+                    _logger.LogInformation("Upgrade Preflight: repository {Repository} ({Url}) lists no plugins", name, url);
+                    return (name, new List<RepositoryPackage>());
+                }
+
                 // Jellyfin logs the cause itself; name the repository so the two can be matched.
                 _logger.LogWarning("Upgrade Preflight: repository {Repository} ({Url}) returned no plugins (unreachable, not found or not a manifest)", name, url);
                 return (name, null);
@@ -299,13 +315,95 @@ public class ReportService
     }
 
     /// <summary>
+    /// GetPackages returns nothing both for a manifest that is a valid empty list and for most
+    /// errors. Reads the URL once more with the server's own HTTP client: only a successful
+    /// response whose body is an empty JSON array (or null, which Jellyfin also accepts) counts.
+    /// </summary>
+    private async Task<bool> IsEmptyManifestAsync(string url, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await _httpClientFactory.CreateClient(NamedClient.Default)
+                .GetAsync(new Uri(url), HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            {
+                var buffer = new byte[EmptyCheckLimit + 1];
+                var read = 0;
+                int n;
+                while (read < buffer.Length && (n = await stream.ReadAsync(buffer.AsMemory(read), cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    read += n;
+                }
+
+                if (read > EmptyCheckLimit)
+                {
+                    return false;
+                }
+
+                using var doc = JsonDocument.Parse(buffer.AsMemory(0, read));
+                return doc.RootElement.ValueKind == JsonValueKind.Null
+                    || (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() == 0);
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or UriFormatException or OperationCanceledException or IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Built-in plugins have no folder under the plugins directory: the server records them
-    /// with the path of their DLL in its own install directory.
+    /// with the path of their DLL in its own install directory. Links in either path are
+    /// resolved first, and the comparison ignores case on Windows, where paths do.
     /// </summary>
     private bool IsBuiltIn(string pluginPath)
     {
-        var pluginsRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_appPaths.PluginsPath)) + Path.DirectorySeparatorChar;
-        return !Path.GetFullPath(pluginPath).StartsWith(pluginsRoot, StringComparison.Ordinal);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var pluginsRoot = Path.TrimEndingDirectorySeparator(Resolve(_appPaths.PluginsPath)) + Path.DirectorySeparatorChar;
+        return !Path.TrimEndingDirectorySeparator(Resolve(pluginPath)).StartsWith(pluginsRoot, comparison);
+    }
+
+    /// <summary>The full path with any link in it resolved, walking up from the deepest folder that exists.</summary>
+    private static string Resolve(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var rest = string.Empty;
+        var current = full;
+        while (!string.IsNullOrEmpty(current))
+        {
+            try
+            {
+                if (Directory.Exists(current) || File.Exists(current))
+                {
+                    var real = Directory.Exists(current)
+                        ? new DirectoryInfo(current).ResolveLinkTarget(true)?.FullName ?? RealParent(current)
+                        : new FileInfo(current).ResolveLinkTarget(true)?.FullName ?? RealParent(current);
+                    return string.IsNullOrEmpty(rest) ? real : Path.Combine(real, rest);
+                }
+            }
+            catch (IOException)
+            {
+                return full;
+            }
+
+            rest = string.IsNullOrEmpty(rest) ? Path.GetFileName(current) : Path.Combine(Path.GetFileName(current), rest);
+            current = Path.GetDirectoryName(current);
+        }
+
+        return full;
+    }
+
+    /// <summary>The path with links in its parent folders resolved (the last part is not a link).</summary>
+    private static string RealParent(string path)
+    {
+        var parent = Path.GetDirectoryName(path);
+        return string.IsNullOrEmpty(parent) ? path : Path.Combine(Resolve(parent), Path.GetFileName(path));
     }
 
     private CachedReport? ReadCacheFile()

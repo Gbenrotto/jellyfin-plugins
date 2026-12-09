@@ -35,12 +35,12 @@ public static class UpdaterModel
             return null;
         }
 
-        VersionParsing.TryParseStrict(plugin.Version, out var installed);
+        VersionParsing.TryParseAsJellyfin(plugin.Version, out var installed);
 
         var candidates = new List<(PackageRelease Release, Version Number)>();
         foreach (var release in releasesInListingOrder)
         {
-            if (VersionParsing.TryParseStrict(release.Version, out var number)
+            if (VersionParsing.TryParseAsJellyfin(release.Version, out var number)
                 && CompatibilityRule.ServerWouldOffer(release.TargetAbi, target))
             {
                 candidates.Add((release, number));

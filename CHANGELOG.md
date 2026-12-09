@@ -4,6 +4,11 @@
 
 ### 0.4.0 (unreleased)
 - First public release, under GPLv3, from the single `Gbenrotto/jellyfin-plugins` repository and catalogue.
+- A target such as `12.4.x` now means the newest 12.4 patch (it was read as 12.4.0).
+- Release and installed versions are compared exactly as Jellyfin's updater does (`1.2` and `1.2.0.0` are different versions).
+- A plugin whose installed build is already declared for the target is Ready even when auto-update is off and a newer build is listed; the report notes the newer build.
+- A repository whose catalogue is a valid empty list is no longer reported as unreadable.
+- Built-in plugin detection resolves links and ignores case on Windows.
 - Integration tests against real Jellyfin servers (load check on 10.11.11 and 12.4; verdicts checked against Jellyfin's own updater across a 10.11.11 to 12.4 upgrade) now run in CI.
 
 ### 0.3.2

@@ -110,7 +110,7 @@ public static class ReportBuilder
 
         // Does the installed build itself declare the target line? (Not if the server wrote its meta.json.)
         var installedIsBuiltFor = plugin.HasManifestFile && CompatibilityRule.IsBuiltFor(plugin.TargetAbi, target);
-        VersionParsing.TryParseStrict(plugin.Version, out var installedVersion);
+        VersionParsing.TryParseAsJellyfin(plugin.Version, out var installedVersion);
 
         // A plugin that already runs on this line cannot be broken by a patch upgrade within it.
         var runsOnThisLineNow = sameLine && plugin.IsLoaded;
@@ -178,6 +178,21 @@ public static class ReportBuilder
             return Listed(Verdict.Ready, blocks: false, $"Release {pick.Version} is declared for {VersionParsing.DescribeAbi(pick.TargetAbi)}; Jellyfin's updater should install it after the upgrade.", pick);
         }
 
+        // The installed build is already declared for the target, and the updater would leave it
+        // alone: the upgrade is safe for this plugin; a newer build is optional.
+        if (installedIsBuiltFor && pick is null)
+        {
+            var cause = updaterWillFail ? "Jellyfin's update task will fail on this server"
+                : !plugin.IsEnabled ? "Jellyfin does not update disabled plugins"
+                : !plugin.AutoUpdate ? "auto-update is off for this plugin"
+                : "the updater will not pick it";
+            return Listed(
+                Verdict.Ready,
+                blocks: false,
+                $"Already installed: {plugin.Version} is declared for {VersionParsing.DescribeAbi(plugin.TargetAbi)}. Newer release {compatible.Release.Version} is listed, but {cause}; install it by hand if you want it.",
+                compatible.Release);
+        }
+
         string why;
         if (updaterWillFail)
         {
@@ -218,7 +233,7 @@ public static class ReportBuilder
         var list = new List<(PackageRelease Release, Version Number)>();
         foreach (var release in releases)
         {
-            if (VersionParsing.TryParseStrict(release.Version, out var number))
+            if (VersionParsing.TryParseAsJellyfin(release.Version, out var number))
             {
                 list.Add((release, number));
             }

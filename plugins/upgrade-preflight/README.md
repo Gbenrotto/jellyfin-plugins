@@ -10,7 +10,7 @@ This plugin was developed primarily with an LLM (Anthropic's Claude), under the 
 
 ## What it does
 
-You choose a target: a version line such as `13` (meaning the newest 13.x) or an exact version such as `12.4`. Left empty, it checks the next line after your server. A target older than your server, or an exact version you are already on, is refused. For every installed plugin the report gives one verdict:
+You choose a target: a version line such as `13` (meaning the newest 13.x) an exact version such as `12.4`, or `12.4.x` for the newest 12.4 patch. Left empty, it checks the next line after your server. A target older than your server, or an exact version you are already on, is refused. For every installed plugin the report gives one verdict:
 
 | Verdict | Meaning | Blocks the upgrade? |
 | --- | --- | --- |
