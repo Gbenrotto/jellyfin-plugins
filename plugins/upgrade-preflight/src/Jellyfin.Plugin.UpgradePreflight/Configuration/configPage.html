@@ -106,9 +106,9 @@
                 });
 
                 var summary = (report.ManualInstallCount ? plural(report.ManualInstallCount, 'plugin needs', 'plugins need') + ' installing by hand after the upgrade. ' : '')
-                    + 'Server is ' + report.ServerVersion + '. Checked ' + new Date(report.GeneratedUtc).toLocaleString() + '.';
+                    + 'Server is ' + report.ServerVersion + '. Checked ' + new Date(report.GeneratedUtc).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) + '.';
                 if (report.UnreachableRepositories && report.UnreachableRepositories.length) {
-                    summary += ' Could not read: ' + report.UnreachableRepositories.join(', ') + '.';
+                    summary += ' Could not read: ' + report.UnreachableRepositories.map(function (n) { return '"' + String(n).trim() + '"'; }).join(', ') + '.';
                 }
                 page.querySelector('#upSummary').textContent = summary;
 
