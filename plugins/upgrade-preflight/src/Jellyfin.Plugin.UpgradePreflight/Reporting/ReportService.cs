@@ -136,7 +136,7 @@ public class ReportService
                     IsEnabled: p.Manifest.Status != PluginStatus.Disabled,
                     IsBuiltIn: IsBuiltIn(p.Path),
                     HasManifestFile: p.Manifest.Timestamp != default,
-                    AutoUpdate: p.Manifest.AutoUpdate,
+                    AutoUpdate: EffectiveAutoUpdate(p),
                     IsLoaded: p.IsEnabledAndSupported && p.Instance is not null))
                 .ToList();
 
@@ -260,6 +260,55 @@ public class ReportService
             .Where(r => r.Enabled)
             .Select(r => r.Url ?? string.Empty);
         return string.Join('|', target.ToString(), _appHost.ApplicationVersion.ToString(), string.Join(';', plugins), string.Join(';', repos));
+    }
+
+    /// <summary>
+    /// Jellyfin sets AutoUpdate to false in memory (not on disk) for a plugin whose
+    /// update is waiting for a restart (PluginManager.ProcessAlternative). After the
+    /// restart the value from meta.json applies again, so read that instead.
+    /// </summary>
+    private static bool EffectiveAutoUpdate(LocalPlugin p)
+    {
+        if (p.Manifest.Status != PluginStatus.Restart)
+        {
+            return p.Manifest.AutoUpdate;
+        }
+
+        try
+        {
+            return ReadAutoUpdate(File.ReadAllText(Path.Combine(p.Path, "meta.json")));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Reads "autoUpdate" from meta.json text. Missing or unreadable means true,
+    /// matching Jellyfin's default for a freshly installed package.
+    /// </summary>
+    internal static bool ReadAutoUpdate(string metaJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(metaJson);
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, "autoUpdate", StringComparison.OrdinalIgnoreCase))
+                {
+                    return prop.Value.ValueKind != JsonValueKind.False;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+
+        return true;
     }
 
     private static string DescribeStatus(LocalPlugin p)
