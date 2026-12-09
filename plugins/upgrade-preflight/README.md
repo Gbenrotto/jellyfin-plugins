@@ -2,7 +2,7 @@
 
 Before you upgrade Jellyfin, see which of your installed plugins have a build for the version you are moving to.
 
-> **Status:** early (0.3.2). Supports Jellyfin 10.11.x and 12.x. Load-tested in containers on 10.11.0, 10.11.6, 10.11.11, 12.0, 12.1, 12.2, 12.3 and 12.4 (official image) and 12.4 (linuxserver image). Jellyfin 10.10 and older are not supported: the server refuses to load the plugin.
+> **Status:** early (0.4.0). Supports Jellyfin 10.11.x and 12.x. Load-tested in containers on 10.11.0, 10.11.6, 10.11.11, 12.0, 12.1, 12.2, 12.3 and 12.4 (official image) and 12.4 (linuxserver image). Jellyfin 10.10 and older are not supported: the server refuses to load the plugin.
 
 ## Built with an AI assistant
 
@@ -74,7 +74,13 @@ This is a rule of thumb. A build for an older line can still load on a newer ser
 
 ## Install
 
-Add the repository URL under Dashboard > Plugins > Repositories, then install Upgrade Preflight from the catalogue. *(Repository URL to come with the first public release.)*
+Add this repository URL under Dashboard > Plugins > Repositories, then install Upgrade Preflight from the catalogue:
+
+```
+https://raw.githubusercontent.com/Gbenrotto/jellyfin-plugins/main/manifest.json
+```
+
+The zips are also attached to each [GitHub release](https://github.com/Gbenrotto/jellyfin-plugins/releases) (tags `upgrade-preflight-v<version>`) if you prefer to install by hand.
 
 Builds: `10.11.x` (version `x.y.z.0`, targetAbi 10.11.0.0, .NET 9, built against Jellyfin 10.11.0 packages) and `12.x` (version `x.y.z.1`, targetAbi 12.0.0.0, .NET 10, built against 12.0.0 packages). Each is built against the oldest release of its line, so it loads on every release of that line. On 10.11 the catalogue offers only the 10.11 build. On 12.x it lists both; pick the higher (`.1`) version. (The 10.11 build also loaded on 12.4 in testing.)
 
@@ -82,11 +88,15 @@ Installed from the catalogue, the plugin's folder is `plugins/Upgrade Preflight_
 
 ## Build from source
 
+From `plugins/upgrade-preflight/`:
+
 ```bash
 dotnet build src/Jellyfin.Plugin.UpgradePreflight -c Release   # both builds
 dotnet test tests/Jellyfin.Plugin.UpgradePreflight.Tests          # runs on both .NET 9 and .NET 10
-scripts/package.sh 0.3.2                                         # reproducible zips + manifest entries with MD5s
+scripts/package.sh 0.4.0                                         # reproducible zips + manifest entries, in <repo>/artifacts/upgrade-preflight/
 ```
+
+Integration tests against real Jellyfin servers in Docker are in [`tests/integration`](../../tests/integration) at the repository root; CI runs them on every push.
 
 ## Reporting problems
 
@@ -99,4 +109,4 @@ Open an issue on this repository with your Jellyfin version, the target you chec
 
 ## Licence
 
-To be decided before the first release (GPLv3 or a GPLv3-compatible permissive licence).
+GNU General Public License v3.0. See [LICENSE](../../LICENSE).

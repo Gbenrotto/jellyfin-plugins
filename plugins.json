@@ -1,0 +1,11 @@
+{
+  "upgrade-preflight": {
+    "guid": "6d744501-06c0-4785-b469-f6bd4fb4781d",
+    "name": "Upgrade Preflight",
+    "overview": "See which plugins have a build for your next Jellyfin version.",
+    "description": "Read-only report of your installed plugins against a target Jellyfin version: which have a build for it, which Jellyfin will update by itself, and which you must install by hand. Never changes anything.",
+    "owner": "Gbenrotto",
+    "category": "General",
+    "imageUrl": ""
+  }
+}
