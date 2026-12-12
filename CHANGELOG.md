@@ -2,7 +2,7 @@
 
 ## Upgrade Preflight
 
-### 0.4.0 (unreleased)
+### 0.4.0 (12/12/2026)
 - First public release, under GPLv3, from the single `Gbenrotto/jellyfin-plugins` repository and catalogue.
 - A target such as `12.4.x` now means the newest 12.4 patch (it was read as 12.4.0).
 - Release and installed versions are compared exactly as Jellyfin's updater does (`1.2` and `1.2.0.0` are different versions).
