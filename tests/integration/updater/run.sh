@@ -14,7 +14,7 @@ for set_name in main disabled crash; do
   python3 "$HERE/stage.py" "$set_name" "$ZIP" "http://$HOST_IP:$PORT_HTTP"
   CFG="$WORK/$set_name/config"; B=http://127.0.0.1:8611
   docker rm -f upf-upd >/dev/null 2>&1 || true
-  docker run -d --name upf-upd -p 8611:8096 -v "$CFG:/config" $FROM >/dev/null; wait_json $B; setup_wizard $B
+  docker run -d --name upf-upd --user "$(id -u):$(id -g)" -p 8611:8096 -v "$CFG:/config" $FROM >/dev/null; wait_json $B; setup_wizard $B
   H="Authorization: MediaBrowser Token=$(token $B)"
   curl -s -XPOST $B/Repositories -H "$H" -H 'Content-Type: application/json' -o /dev/null \
     -d "[{\"Name\":\"A\",\"Url\":\"http://$HOST_IP:$PORT_HTTP/$set_name/manifestA.json\",\"Enabled\":true},{\"Name\":\"B\",\"Url\":\"http://$HOST_IP:$PORT_HTTP/$set_name/manifestB.json\",\"Enabled\":true}]"
@@ -22,7 +22,7 @@ for set_name in main disabled crash; do
   curl -s -XPOST "$B/ScheduledTasks/$(task_id $B "$H" PluginUpdates)/Triggers" -H "$H" -H 'Content-Type: application/json' -d '[]' -o /dev/null
   curl -s -XPOST "$B/UpgradePreflight/Report/Refresh?target=12.4" -H "$H" > "$WORK/$set_name-report.json"
   docker rm -f upf-upd >/dev/null
-  docker run -d --name upf-upd -p 8611:8096 -v "$CFG:/config" $TO >/dev/null; wait_json $B
+  docker run -d --name upf-upd --user "$(id -u):$(id -g)" -p 8611:8096 -v "$CFG:/config" $TO >/dev/null; wait_json $B
   H="Authorization: MediaBrowser Token=$(token $B)"
   echo "[$set_name] Update Plugins on 12.4: $(run_task $B "$H" "$(task_id $B "$H" PluginUpdates)")"
   docker restart upf-upd >/dev/null; wait_json $B; docker rm -f upf-upd >/dev/null
