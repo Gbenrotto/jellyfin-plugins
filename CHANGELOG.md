@@ -2,7 +2,8 @@
 
 ## Can They Watch
 
-### 0.1.1 (unreleased)
+### 0.1.1 (13/12/2026)
+- First public release.
 - Fixed: with Upgrade Preflight also installed, the server's API docs page (/api-docs) failed because both plugins had an API type named `Verdict`. Renamed to `ReadinessVerdict`; the JSON is unchanged.
 - End-to-end tests now install Upgrade Preflight alongside and check that the API docs page loads.
 

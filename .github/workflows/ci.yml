@@ -2,12 +2,12 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['upgrade-preflight-v*']
+    tags: ['upgrade-preflight-v*', 'can-they-watch-v*']
   pull_request:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to rebuild and attach zips to, e.g. upgrade-preflight-v0.4.0
+        description: Release tag to rebuild and attach zips to, e.g. upgrade-preflight-v0.4.0 or can-they-watch-v0.1.1
         required: true
 permissions:
   contents: read
@@ -67,6 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -74,9 +75,19 @@ jobs:
           dotnet-version: |
             9.0.x
             10.0.x
-      - name: Version (from the csproj)
+      - name: Version (from the tag on a release, else the csproj)
         id: version
-        run: echo "version=$(sed -n 's:.*<PluginVersion[^>]*>\(.*\)</PluginVersion>.*:\1:p' src/Jellyfin.Plugin.CanTheyWatch/Jellyfin.Plugin.CanTheyWatch.csproj)" >> "$GITHUB_OUTPUT"
+        env:
+          REF: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+        run: |
+          csproj="$(sed -n 's:.*<PluginVersion[^>]*>\(.*\)</PluginVersion>.*:\1:p' src/Jellyfin.Plugin.CanTheyWatch/Jellyfin.Plugin.CanTheyWatch.csproj)"
+          if [[ "$REF" == refs/tags/can-they-watch-v* ]]; then
+            v="${REF#refs/tags/can-they-watch-v}"
+            [ "$v" = "$csproj" ] || { echo "tag $v does not match csproj $csproj"; exit 1; }
+          else
+            v="$csproj"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - run: dotnet build src/Jellyfin.Plugin.CanTheyWatch -c Release
       - run: dotnet test tests/Jellyfin.Plugin.CanTheyWatch.Tests -c Release
       - run: scripts/package.sh "${{ steps.version.outputs.version }}"
@@ -107,6 +118,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: upgrade-preflight-*
           path: dist
       - name: Attach zips to the release
         env:
@@ -122,4 +134,33 @@ jobs:
             gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --draft --title "Upgrade Preflight ${TAG#upgrade-preflight-v}" --notes "See CHANGELOG.md."
+          fi
+
+  release-can-they-watch:
+    # Draft only: the maintainer reviews the draft, publishes it, then updates manifest.json
+    # with scripts/update-manifest.py in a normal commit.
+    if: startsWith(github.ref, 'refs/tags/can-they-watch-v') || startsWith(inputs.tag, 'can-they-watch-v')
+    needs: can-they-watch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: can-they-watch-*
+          path: dist
+      - name: Attach zips to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        # If the maintainer already made the release on github.com (which also creates the tag),
+        # attach the zips to it; otherwise create a draft.
+        run: |
+          mapfile -t files < <(find dist -type f \( -name '*.zip' -o -name 'manifest-entries.json' \) | sort)
+          printf 'attaching %s\n' "${files[@]}"
+          [ "${#files[@]}" -eq 3 ] || { echo "expected 3 files"; exit 1; }
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --draft --title "Can They Watch ${TAG#can-they-watch-v}" --notes "See CHANGELOG.md."
           fi
