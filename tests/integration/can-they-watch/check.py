@@ -31,6 +31,9 @@ KID_PW = "kid-test-only"
 FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 XSS = "<img src=x onerror=alert(1)>"
 failures = 0
+# No online metadata or images: with internet access (as on CI runners) Jellyfin would match the
+# test files to real films and shows and rename them. Listing a type with no fetchers turns them off.
+OFFLINE = [{"Type": t, "MetadataFetchers": [], "ImageFetchers": []} for t in ("Movie", "Series", "Season", "Episode", "BoxSet")]
 
 
 def check(label, got, want):
@@ -152,7 +155,7 @@ def main():
 
         for name, ctype, path in (("Movies", "movies", "/media/movies"), ("TV", "tvshows", "/media/tv"), ("Grown-ups", "movies", "/media/grown")):
             http("POST", "/Library/VirtualFolders", admin,
-                 body={"LibraryOptions": {"EnableRealtimeMonitor": False, "PathInfos": [{"Path": path}]}},
+                 body={"LibraryOptions": {"EnableRealtimeMonitor": False, "PathInfos": [{"Path": path}], "TypeOptions": OFFLINE}},
                  query={"name": name, "collectionType": ctype, "refreshLibrary": "false"})
         http("POST", "/Library/Refresh", admin)
         wait_scan(admin)
