@@ -1,5 +1,10 @@
 # Changelog
 
+## Can They Watch
+
+### 0.1.0 (unreleased)
+- First build: Visible, In library, Resolution, Language and Playable checks for one user and one playlist, collection or series; dashboard page, admin-only API, weekly re-check of saved pairs.
+
 ## Upgrade Preflight
 
 ### 0.4.0 (12/12/2026)

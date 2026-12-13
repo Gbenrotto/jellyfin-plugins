@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Can They Watch</title>
+</head>
+<body>
+<div id="CanTheyWatchPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <h2>Can They Watch</h2>
+            <p>Pick a playlist, collection or series and a person. The check shows whether that person can watch all of it, and why not if they can't. It changes nothing.</p>
+
+            <div class="selectContainer">
+                <select is="emby-select" id="ctwList" label="List"></select>
+            </div>
+            <div class="selectContainer">
+                <select is="emby-select" id="ctwUser" label="Person"></select>
+            </div>
+            <button id="ctwRun" is="emby-button" type="button" class="raised button-submit block emby-button">
+                <span>Check now</span>
+            </button>
+            <button id="ctwSave" is="emby-button" type="button" class="raised block emby-button">
+                <span>Re-check this pair every week</span>
+            </button>
+
+            <p id="ctwError" role="alert" style="display:none;margin-top:1em;padding:0.6em 0.8em;border-radius:4px;background:#c62828;color:#fff;"></p>
+            <div id="ctwBanner" style="display:none;margin-top:1.5em;padding:0.8em 1em;border-radius:4px;color:#fff;font-weight:bold;"></div>
+            <p id="ctwWhen" style="opacity:0.8;"></p>
+            <ul id="ctwWarnings"></ul>
+            <div style="overflow-x:auto;">
+                <table id="ctwTable" style="display:none;width:100%;border-collapse:collapse;margin-top:0.5em;">
+                    <thead>
+                        <tr>
+                            <th style="text-align:left;">#</th>
+                            <th style="text-align:left;">Item</th>
+                            <th style="text-align:left;">Visible</th>
+                            <th style="text-align:left;">In library</th>
+                            <th style="text-align:left;">Resolution</th>
+                            <th style="text-align:left;">Language</th>
+                            <th style="text-align:left;">Playable</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+            <ul id="ctwNotes" style="opacity:0.8;"></ul>
+
+            <h3>Saved checks</h3>
+            <p style="opacity:0.8;">These pairs are re-checked by the weekly scheduled task (Dashboard, Scheduled Tasks, Can They Watch).</p>
+            <ul id="ctwSaved"></ul>
+
+            <h3>Settings</h3>
+            <form id="ctwSettings">
+                <div class="selectContainer">
+                    <select is="emby-select" id="ctwMinimum" label="Minimum resolution">
+                        <option value="0">None: show resolution, never fail</option>
+                        <option value="480">480p</option>
+                        <option value="720">720p</option>
+                        <option value="1080">1080p</option>
+                        <option value="2160">2160p (4K)</option>
+                    </select>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="text" id="ctwLanguage" maxlength="64" label="Required audio language, for example eng. Leave empty to use each person's own preferred audio language." />
+                </div>
+                <div class="checkboxContainer">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="ctwSpecials" />
+                        <span>Include specials (season 0) in series</span>
+                    </label>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" id="ctwMaxItems" min="1" max="10000" label="Most items checked in one list" />
+                </div>
+                <button is="emby-button" type="submit" class="raised button-submit block emby-button">
+                    <span>Save settings</span>
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var pluginId = 'b4acbdd8-6131-412e-b185-c3453cd40d8c';
+            var page = document.querySelector('#CanTheyWatchPage');
+            var listNames = {};
+            var userNames = {};
+            var request = 0;
+            // Solid badges with white text read on both the dark and light themes.
+            var colours = { Pass: '#2e7d32', Fail: '#c62828', NotChecked: '#546e7a' };
+            var words = { Pass: 'OK', Fail: 'Problem', NotChecked: 'Not checked' };
+
+            function $(id) { return page.querySelector('#' + id); }
+
+            // Every title, name, tag and reason comes from library metadata, which anyone who can
+            // edit metadata can set. So text is only ever set with textContent, never as HTML.
+            function text(el, value) { el.textContent = value == null ? '' : String(value); return el; }
+
+            // Jellyfin writes ids without dashes; compare them the same way whatever the source.
+            function key(id) { return String(id || '').replace(/-/g, '').toLowerCase(); }
+
+            function option(select, value, label) {
+                var o = document.createElement('option');
+                o.value = value;
+                text(o, label);
+                select.appendChild(o);
+            }
+
+            function showError(message) {
+                var e = $('ctwError');
+                text(e, message);
+                e.style.display = message ? 'block' : 'none';
+            }
+
+            function api(method, path) {
+                return ApiClient.ajax({ type: method, url: ApiClient.getUrl(path), dataType: 'json' });
+            }
+
+            function describeError(err) {
+                if (err && err.status === 404) { return 'That list or person no longer exists. Reload the page.'; }
+                if (err && (err.status === 401 || err.status === 403)) { return 'Only administrators can use this page.'; }
+                return 'The check failed. See the server log for details.';
+            }
+
+            function isProblem(item) {
+                return [item.Visible, item.Complete, item.Quality, item.Language, item.Playable]
+                    .some(function (c) { return c.Status === 'Fail'; });
+            }
+
+            function cell(value) {
+                var td = document.createElement('td');
+                td.style.padding = '0.4em 0.6em 0.4em 0';
+                td.style.verticalAlign = 'top';
+                td.style.overflowWrap = 'anywhere';
+                return text(td, value);
+            }
+
+            function badge(outcome) {
+                var td = cell('');
+                var b = text(document.createElement('span'), words[outcome.Status] || outcome.Status);
+                b.style.background = colours[outcome.Status] || '#546e7a';
+                b.style.color = '#fff';
+                b.style.padding = '0.1em 0.5em';
+                b.style.borderRadius = '3px';
+                b.style.whiteSpace = 'nowrap';
+                td.appendChild(b);
+                var d = text(document.createElement('div'), outcome.Detail);
+                d.style.fontSize = '0.85em';
+                d.style.marginTop = '0.2em';
+                td.appendChild(d);
+                return td;
+            }
+
+            function fillList(ul, lines) {
+                ul.replaceChildren();
+                (lines || []).forEach(function (line) {
+                    ul.appendChild(text(document.createElement('li'), line));
+                });
+            }
+
+            function render(report) {
+                var banner = $('ctwBanner');
+                var table = $('ctwTable');
+                var tbody = table.querySelector('tbody');
+                tbody.replaceChildren();
+                if (!report) {
+                    banner.style.display = 'none';
+                    table.style.display = 'none';
+                    text($('ctwWhen'), 'Not checked yet. Press Check now.');
+                    fillList($('ctwWarnings'), []);
+                    fillList($('ctwNotes'), []);
+                    return;
+                }
+
+                banner.style.display = 'block';
+                banner.style.background = report.Verdict === 'Ready' ? '#2e7d32' : '#c62828';
+                text(banner, report.Summary);
+                text($('ctwWhen'), report.ListKind + ' "' + report.ListName + '" for ' + report.UserName +
+                    ', checked ' + new Date(report.GeneratedUtc).toLocaleString() + '.');
+                fillList($('ctwWarnings'), report.UserWarnings);
+                fillList($('ctwNotes'), report.Notes);
+
+                // Problems first, then the rest in list order.
+                report.Items.slice().sort(function (a, b) {
+                    return (isProblem(a) ? 0 : 1) - (isProblem(b) ? 0 : 1) || a.Position - b.Position;
+                }).forEach(function (item) {
+                    var tr = document.createElement('tr');
+                    tr.style.borderTop = '1px solid rgba(128,128,128,0.3)';
+                    var pos = cell(item.Position);
+                    pos.style.whiteSpace = 'nowrap';
+                    tr.appendChild(pos);
+                    tr.appendChild(cell(item.Name));
+                    [item.Visible, item.Complete, item.Quality, item.Language, item.Playable].forEach(function (c) {
+                        tr.appendChild(badge(c));
+                    });
+                    tbody.appendChild(tr);
+                });
+                table.style.display = report.Items.length ? 'table' : 'none';
+            }
+
+            function selected() {
+                return { listId: $('ctwList').value, userId: $('ctwUser').value };
+            }
+
+            function query(s) {
+                return '?listId=' + encodeURIComponent(s.listId) + '&userId=' + encodeURIComponent(s.userId);
+            }
+
+            function loadSaved() {
+                var s = selected();
+                var mine = ++request;
+                showError('');
+                if (!s.listId || !s.userId) { render(null); return; }
+                api('GET', 'CanTheyWatch/Report' + query(s))
+                    .then(function (saved) { if (mine === request) { render(saved && saved.Report ? saved.Report : null); } })
+                    .catch(function (err) { if (mine === request) { render(null); showError(describeError(err)); } });
+            }
+
+            function run() {
+                var s = selected();
+                if (!s.listId || !s.userId) { showError('Pick a list and a person first.'); return; }
+                var mine = ++request;
+                showError('');
+                Dashboard.showLoadingMsg();
+                api('POST', 'CanTheyWatch/Report/Run' + query(s))
+                    .then(function (report) { if (mine === request) { render(report); } })
+                    .catch(function (err) { if (mine === request) { showError(describeError(err)); } })
+                    .finally(function () { Dashboard.hideLoadingMsg(); });
+            }
+
+            function renderSaved(cfg) {
+                var ul = $('ctwSaved');
+                ul.replaceChildren();
+                if (!cfg.SavedChecks || !cfg.SavedChecks.length) {
+                    ul.appendChild(text(document.createElement('li'), 'None yet.'));
+                    return;
+                }
+                cfg.SavedChecks.forEach(function (c) {
+                    var li = text(document.createElement('li'),
+                        (listNames[key(c.ListId)] || 'Deleted list') + ' for ' + (userNames[key(c.UserId)] || 'deleted person') + ' ');
+                    var remove = text(document.createElement('button'), 'Remove');
+                    remove.type = 'button';
+                    remove.style.marginLeft = '0.5em';
+                    remove.style.padding = '0.2em 0.8em';
+                    remove.style.border = '1px solid currentColor';
+                    remove.style.borderRadius = '3px';
+                    remove.style.background = 'transparent';
+                    remove.style.color = 'inherit';
+                    remove.style.cursor = 'pointer';
+                    remove.addEventListener('click', function () {
+                        updateConfig(function (fresh) {
+                            fresh.SavedChecks = fresh.SavedChecks.filter(function (x) {
+                                return !(key(x.ListId) === key(c.ListId) && key(x.UserId) === key(c.UserId));
+                            });
+                        });
+                    });
+                    li.appendChild(remove);
+                    ul.appendChild(li);
+                });
+            }
+
+            function fillSettings(cfg) {
+                $('ctwMinimum').value = String(cfg.MinimumHeight || 0);
+                $('ctwLanguage').value = cfg.RequiredLanguage || '';
+                $('ctwSpecials').checked = !!cfg.IncludeSpecials;
+                $('ctwMaxItems').value = cfg.MaxItems || 2000;
+            }
+
+            // Reads the saved settings fresh, changes them, writes them back, so two open tabs
+            // do not undo each other's saved checks.
+            function updateConfig(change) {
+                Dashboard.showLoadingMsg();
+                showError('');
+                return ApiClient.getPluginConfiguration(pluginId).then(function (cfg) {
+                    cfg.SavedChecks = cfg.SavedChecks || [];
+                    change(cfg);
+                    return ApiClient.updatePluginConfiguration(pluginId, cfg).then(function (result) {
+                        Dashboard.processPluginConfigurationUpdateResult(result);
+                        renderSaved(cfg);
+                        fillSettings(cfg);
+                    });
+                }).catch(function () { showError('Could not save. See the server log for details.'); })
+                  .finally(function () { Dashboard.hideLoadingMsg(); });
+            }
+
+            $('ctwRun').addEventListener('click', run);
+            $('ctwList').addEventListener('change', loadSaved);
+            $('ctwUser').addEventListener('change', loadSaved);
+            $('ctwSave').addEventListener('click', function () {
+                var s = selected();
+                if (!s.listId || !s.userId) { showError('Pick a list and a person first.'); return; }
+                updateConfig(function (cfg) {
+                    var exists = cfg.SavedChecks.some(function (c) {
+                        return key(c.ListId) === key(s.listId) && key(c.UserId) === key(s.userId);
+                    });
+                    if (!exists) { cfg.SavedChecks.push({ ListId: s.listId, UserId: s.userId }); }
+                });
+            });
+            $('ctwSettings').addEventListener('submit', function (e) {
+                e.preventDefault();
+                updateConfig(function (cfg) {
+                    cfg.MinimumHeight = parseInt($('ctwMinimum').value, 10) || 0;
+                    cfg.RequiredLanguage = $('ctwLanguage').value.trim();
+                    cfg.IncludeSpecials = $('ctwSpecials').checked;
+                    cfg.MaxItems = Math.min(10000, Math.max(1, parseInt($('ctwMaxItems').value, 10) || 2000));
+                });
+                return false;
+            });
+
+            page.addEventListener('viewshow', function () {
+                Dashboard.showLoadingMsg();
+                showError('');
+                Promise.all([api('GET', 'CanTheyWatch/Lists'), ApiClient.getUsers(), ApiClient.getPluginConfiguration(pluginId)])
+                    .then(function (results) {
+                        var lists = results[0] || [], users = results[1] || [], cfg = results[2];
+                        var listSelect = $('ctwList'), userSelect = $('ctwUser');
+                        listSelect.replaceChildren();
+                        userSelect.replaceChildren();
+                        listNames = {};
+                        userNames = {};
+                        lists.forEach(function (l) {
+                            listNames[key(l.Id)] = l.Kind + ': ' + l.Name;
+                            option(listSelect, l.Id, l.Kind + ': ' + l.Name);
+                        });
+                        users.forEach(function (u) {
+                            userNames[key(u.Id)] = u.Name;
+                            option(userSelect, u.Id, u.Name);
+                        });
+                        fillSettings(cfg);
+                        renderSaved(cfg);
+                        loadSaved();
+                    })
+                    .catch(function (err) { showError(describeError(err)); })
+                    .finally(function () { Dashboard.hideLoadingMsg(); });
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>
