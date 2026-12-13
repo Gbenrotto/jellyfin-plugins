@@ -1,1 +1,29 @@
-[]
+[
+  {
+    "guid": "6d744501-06c0-4785-b469-f6bd4fb4781d",
+    "name": "Upgrade Preflight",
+    "overview": "See which plugins have a build for your next Jellyfin version.",
+    "description": "Read-only report of your installed plugins against a target Jellyfin version: which have a build for it, which Jellyfin will update by itself, and which you must install by hand. Never changes anything.",
+    "owner": "Gbenrotto",
+    "category": "General",
+    "imageUrl": "",
+    "versions": [
+      {
+        "version": "0.4.0.1",
+        "changelog": "First public release. See CHANGELOG.md.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/Gbenrotto/jellyfin-plugins/releases/download/upgrade-preflight-v0.4.0/upgrade-preflight_0.4.0.1_abi-12.0.0.0.zip",
+        "checksum": "2097970d0b1073da46632c25c13065b5",
+        "timestamp": "2026-12-12T14:21:16Z"
+      },
+      {
+        "version": "0.4.0.0",
+        "changelog": "First public release. See CHANGELOG.md.",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/Gbenrotto/jellyfin-plugins/releases/download/upgrade-preflight-v0.4.0/upgrade-preflight_0.4.0.0_abi-10.11.0.0.zip",
+        "checksum": "f5fd5998658e18d750795186c7037a0a",
+        "timestamp": "2026-12-12T14:21:16Z"
+      }
+    ]
+  }
+]
