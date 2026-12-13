@@ -17,6 +17,7 @@ Then install from Dashboard > Plugins > Catalogue.
 | Plugin | What it does | Jellyfin | Status |
 | --- | --- | --- | --- |
 | [Upgrade Preflight](plugins/upgrade-preflight) | Before you upgrade Jellyfin, see which installed plugins have a build for the version you are moving to. Read-only. | 10.11.x, 12.x | Early |
+| [Can They Watch](plugins/can-they-watch) | Check whether one person can watch a whole playlist, collection or series, and why not. Read-only. | 10.11.x, 12.x | Early |
 
 ## Built with an AI assistant
 

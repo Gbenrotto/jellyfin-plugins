@@ -7,5 +7,14 @@
     "owner": "Gbenrotto",
     "category": "General",
     "imageUrl": ""
+  },
+  "can-they-watch": {
+    "guid": "b4acbdd8-6131-412e-b185-c3453cd40d8c",
+    "name": "Can They Watch",
+    "overview": "Can this person watch this whole list? And if not, why not.",
+    "description": "Read-only check of a playlist, collection or series for one user: is each item visible to them, in the library, at the resolution you want, in their language, and playable. Says why for every problem. Never changes anything.",
+    "owner": "Gbenrotto",
+    "category": "General",
+    "imageUrl": ""
   }
 }
