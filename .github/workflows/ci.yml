@@ -80,12 +80,16 @@ jobs:
       - run: dotnet build src/Jellyfin.Plugin.CanTheyWatch -c Release
       - run: dotnet test tests/Jellyfin.Plugin.CanTheyWatch.Tests -c Release
       - run: scripts/package.sh "${{ steps.version.outputs.version }}"
-      - name: End-to-end on real servers (10.11.11, 12.4, and the 10.11 build on 12.4)
+      - name: Package Upgrade Preflight too (installed alongside in the end-to-end runs)
+        working-directory: plugins/upgrade-preflight
+        run: scripts/package.sh "$(sed -n 's:.*<PluginVersion[^>]*>\(.*\)</PluginVersion>.*:\1:p' src/Jellyfin.Plugin.UpgradePreflight/Jellyfin.Plugin.UpgradePreflight.csproj)"
+      - name: End-to-end on real servers (10.11.11 and 12.4 with Upgrade Preflight alongside, and the 10.11 build on 12.4)
         working-directory: tests/integration/can-they-watch
         run: |
           A=../../../artifacts/can-they-watch
-          python3 -I check.py jellyfin/jellyfin:10.11.11 $A/can-they-watch_*.0_abi-10.11.0.0.zip 8711
-          python3 -I check.py jellyfin/jellyfin:12.4 $A/can-they-watch_*.1_abi-12.0.0.0.zip 8712
+          U=../../../artifacts/upgrade-preflight
+          python3 -I check.py jellyfin/jellyfin:10.11.11 $A/can-they-watch_*.0_abi-10.11.0.0.zip 8711 $U/upgrade-preflight_*.0_abi-10.11.0.0.zip
+          python3 -I check.py jellyfin/jellyfin:12.4 $A/can-they-watch_*.1_abi-12.0.0.0.zip 8712 $U/upgrade-preflight_*.1_abi-12.0.0.0.zip
           python3 -I check.py jellyfin/jellyfin:12.4 $A/can-they-watch_*.0_abi-10.11.0.0.zip 8713
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

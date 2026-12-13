@@ -6,7 +6,7 @@ using Jellyfin.Plugin.CanTheyWatch.Checks;
 namespace Jellyfin.Plugin.CanTheyWatch.Reporting;
 
 /// <summary>Overall answer for a list and a user.</summary>
-public enum Verdict
+public enum ReadinessVerdict
 {
     /// <summary>No item fails any check.</summary>
     Ready,
@@ -43,7 +43,7 @@ public sealed record ReadinessReport
     public DateTime GeneratedUtc { get; init; }
 
     /// <summary>Gets the verdict.</summary>
-    public Verdict Verdict { get; init; }
+    public ReadinessVerdict Verdict { get; init; }
 
     /// <summary>Gets a one-line summary.</summary>
     public string Summary { get; init; } = string.Empty;
@@ -149,7 +149,7 @@ public static class ReportBuilder
             UserId = context.UserId,
             UserName = context.UserName,
             GeneratedUtc = now,
-            Verdict = notReady || items.Count == 0 ? Verdict.NotReady : Verdict.Ready,
+            Verdict = notReady || items.Count == 0 ? ReadinessVerdict.NotReady : ReadinessVerdict.Ready,
             Summary = summary,
             MinimumHeight = settings.MinimumHeight,
             RequiredLanguage = settings.RequiredLanguageCodes.Count == 0 ? null : settings.RequiredLanguageLabel,

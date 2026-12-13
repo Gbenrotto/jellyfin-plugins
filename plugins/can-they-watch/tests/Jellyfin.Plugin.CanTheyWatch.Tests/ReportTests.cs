@@ -23,7 +23,7 @@ public class ReportTests
     public void AllPassingIsReady()
     {
         var r = ReportBuilder.Build(Context(), new CheckSettings(), new[] { Item(1), Item(2) }, Now);
-        Assert.Equal(Verdict.Ready, r.Verdict);
+        Assert.Equal(ReadinessVerdict.Ready, r.Verdict);
         Assert.Equal("Ready: all 2 items passed every check.", r.Summary);
         Assert.Equal(new CheckCounts(0, 0, 2), r.Counts["Language"]);
     }
@@ -32,7 +32,7 @@ public class ReportTests
     public void NotCheckedDoesNotFailTheList()
     {
         var r = ReportBuilder.Build(Context(), new CheckSettings(), new[] { Item(1, quality: CheckOutcome.NotChecked("unknown")) }, Now);
-        Assert.Equal(Verdict.Ready, r.Verdict);
+        Assert.Equal(ReadinessVerdict.Ready, r.Verdict);
         Assert.Equal("Ready: the item passed every check.", r.Summary);
     }
 
@@ -41,7 +41,7 @@ public class ReportTests
     {
         var items = new[] { Item(1), Item(2, visible: CheckOutcome.Fail("hidden")), Item(3, quality: CheckOutcome.Fail("low")) };
         var r = ReportBuilder.Build(Context(), new CheckSettings(), items, Now);
-        Assert.Equal(Verdict.NotReady, r.Verdict);
+        Assert.Equal(ReadinessVerdict.NotReady, r.Verdict);
         Assert.Equal("Not ready: 2 of 3 items have a problem.", r.Summary);
         Assert.Equal(new CheckCounts(2, 1, 0), r.Counts["Visible"]);
     }
@@ -50,7 +50,7 @@ public class ReportTests
     public void DisabledAccountIsNotReadyEvenIfItemsPass()
     {
         var r = ReportBuilder.Build(Context(blocking: true), new CheckSettings(), new[] { Item(1) }, Now);
-        Assert.Equal(Verdict.NotReady, r.Verdict);
+        Assert.Equal(ReadinessVerdict.NotReady, r.Verdict);
         Assert.Equal("Not ready: this account cannot sign in.", r.Summary);
     }
 
@@ -58,7 +58,7 @@ public class ReportTests
     public void EmptyListIsNotReady()
     {
         var r = ReportBuilder.Build(Context(), new CheckSettings(), Array.Empty<ItemResult>(), Now);
-        Assert.Equal(Verdict.NotReady, r.Verdict);
+        Assert.Equal(ReadinessVerdict.NotReady, r.Verdict);
         Assert.Equal("The list is empty.", r.Summary);
     }
 
@@ -93,7 +93,7 @@ public class ReportTests
 
             var read = new ReportStore(dir).Get(ctx.ListId, ctx.UserId);
             Assert.NotNull(read);
-            Assert.Equal(Verdict.NotReady, read!.Verdict);
+            Assert.Equal(ReadinessVerdict.NotReady, read!.Verdict);
             Assert.Equal("Rated M", read.Items[0].Visible.Detail);
             Assert.Equal(CheckStatus.Fail, read.Items[0].Visible.Status);
             Assert.Null(new ReportStore(dir).Get(Guid.NewGuid(), ctx.UserId));

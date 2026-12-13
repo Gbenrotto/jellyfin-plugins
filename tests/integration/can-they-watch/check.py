@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Can They Watch: end-to-end check on a throwaway Jellyfin container.
 
-Usage: check.py <image> <plugin zip> [port]
-  e.g. check.py jellyfin/jellyfin:12.4 artifacts/can-they-watch/can-they-watch_0.1.0.1_abi-12.0.0.0.zip 8711
+Usage: check.py <image> <plugin zip> [port] [other plugin zip to install alongside]
+  e.g. check.py jellyfin/jellyfin:12.4 artifacts/can-they-watch/can-they-watch_0.1.1.1_abi-12.0.0.0.zip 8711
 
 Makes small test videos with the image's own ffmpeg, sets up three libraries, three test users
 (rating limit + blocked tag, allowed tag, disabled) and one playlist, then checks every verdict,
@@ -24,6 +24,9 @@ import zipfile
 
 IMAGE, ZIP = sys.argv[1], os.path.realpath(sys.argv[2])
 PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8711
+# Optional: another plugin zip installed alongside (e.g. Upgrade Preflight) to catch clashes
+# between plugins, such as two API types with the same name breaking /api-docs.
+ALSO = os.path.realpath(sys.argv[4]) if len(sys.argv) > 4 else None
 NAME = f"ctw-it-{PORT}"
 BASE = f"http://127.0.0.1:{PORT}"
 ADMIN, ADMIN_PW = "admin", "integration-test-only"
@@ -139,6 +142,9 @@ def main():
     os.makedirs(plugin_dir)
     with zipfile.ZipFile(ZIP) as z:
         z.extractall(plugin_dir)
+    if ALSO:
+        with zipfile.ZipFile(ALSO) as z:
+            z.extractall(os.path.join(config, "plugins", "Also_test"))
     try:
         make_media(media)
         subprocess.run(["docker", "run", "-d", "--name", NAME, "--user", f"{os.getuid()}:{os.getgid()}",
@@ -151,7 +157,12 @@ def main():
         http("POST", "/Startup/Complete")
         admin = login(ADMIN, ADMIN_PW)
         _, info = http("GET", "/System/Info", admin)
-        print(f"{IMAGE} (server {info['Version']}), {os.path.basename(ZIP)}")
+        print(f"{IMAGE} (server {info['Version']}), {os.path.basename(ZIP)}" + (f" + {os.path.basename(ALSO)}" if ALSO else ""))
+        docs = http("GET", "/api-docs/openapi.json")
+        check("API docs page loads", docs[0], 200)
+        if ALSO:
+            _, plugins = http("GET", "/Plugins", admin)
+            check("Both plugins Active", sorted(p["Status"] for p in plugins if p["Name"] in ("Can They Watch", "Upgrade Preflight")), ["Active", "Active"])
 
         for name, ctype, path in (("Movies", "movies", "/media/movies"), ("TV", "tvshows", "/media/tv"), ("Grown-ups", "movies", "/media/grown")):
             http("POST", "/Library/VirtualFolders", admin,
